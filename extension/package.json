@@ -1,0 +1,30 @@
+{
+  "name": "semagist-extension",
+  "version": "0.2.3",
+  "description": "Chrome extension for Semagist evidence-grounded research assistant",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "package:store": "npm run typecheck && npm test && python3 ../scripts/package_extension_store.py"
+  },
+  "dependencies": {
+    "highlight.js": "^11.12.0",
+    "katex": "^0.19.1",
+    "mermaid": "^12.4.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.268",
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "esbuild": "^0.21.4",
+    "jsdom": "^24.1.0",
+    "puppeteer-core": "^25.18.1",
+    "typescript": "^5.4.5",
+    "vitest": "^1.6.0"
+  }
+}

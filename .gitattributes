@@ -1,0 +1,7 @@
+# Preserve upstream license/CSS and generated player assets byte-for-byte.
+web/public/arxiv/OFL-STIX.txt -whitespace
+web/public/arxiv/paper.css -whitespace
+web/public/motion/project.js -whitespace
+
+# Retain third-party license text exactly as distributed.
+extension/licenses/* -whitespace

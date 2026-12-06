@@ -1,0 +1,3 @@
+# The application defaults live in backend/app/core/config.py.
+# Override provider and model identifiers through environment variables.
+{}

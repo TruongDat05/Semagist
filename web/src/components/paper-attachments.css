@@ -1,0 +1,197 @@
+/* Workspace papers attached to the research question */
+
+.pl-research-controls,
+.pl-research-controls * {
+  box-sizing: border-box;
+}
+
+.pl-research-controls {
+  width: 100%;
+  border: 1px solid var(--reader-line, #e4e6eb);
+  border-radius: 12px;
+  background: var(--reader-surface, #f5f6f8);
+  color: var(--reader-ink, #09090b);
+  font-family: inherit;
+}
+
+.pl-research-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 12px;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 11px;
+  color: var(--reader-ink, #09090b);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 150ms var(--reader-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.pl-research-summary::-webkit-details-marker {
+  display: none;
+}
+
+.pl-research-summary::marker {
+  content: '';
+}
+
+.pl-research-summary:hover {
+  background: var(--reader-accent, #dbeafe);
+}
+
+.pl-research-summary:focus-visible {
+  outline: 2px solid var(--reader-accent-ink, #0052cc);
+  outline-offset: 2px;
+}
+
+.pl-research-summary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pl-research-summary-title svg {
+  flex-shrink: 0;
+  color: var(--reader-accent-ink, #0052cc);
+}
+
+.pl-research-chevron {
+  flex-shrink: 0;
+  color: var(--reader-muted, #5b6270);
+  transition: transform 160ms var(--reader-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.pl-research-controls[open] .pl-research-chevron {
+  transform: rotate(180deg);
+}
+
+.pl-research-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 12px 12px;
+  border: 0;
+  min-inline-size: 0;
+  border-top: 1px solid var(--reader-line, #e4e6eb);
+  max-height: min(320px, 35dvh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.pl-compare-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 168px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.pl-compare-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--reader-line, #e4e6eb);
+  border-radius: 7px;
+  padding: 0 9px;
+  color: var(--reader-muted, #5b6270);
+}
+
+.pl-compare-search input {
+  min-width: 0;
+  width: 100%;
+  min-height: 36px;
+  background: transparent;
+  color: var(--reader-ink, #09090b);
+  border: 0;
+  font: inherit;
+  font-size: 12px;
+}
+
+.pl-compare-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--reader-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color 140ms var(--reader-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.pl-compare-item:hover:not(.is-disabled) {
+  background: var(--reader-surface, #f5f6f8);
+}
+
+.pl-compare-item.is-selected {
+  background: var(--reader-accent, #dbeafe);
+  border-color: var(--reader-accent-ink, #0052cc);
+}
+
+.pl-compare-item.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pl-compare-checkbox {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--reader-accent-ink, #0052cc);
+  color-scheme: inherit;
+  cursor: pointer;
+}
+
+.pl-compare-checkbox:disabled {
+  cursor: not-allowed;
+}
+
+.pl-compare-checkbox:focus-visible {
+  outline: 2px solid var(--reader-accent-ink, #0052cc);
+  outline-offset: 2px;
+}
+
+.pl-compare-item-title {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--reader-ink, #09090b);
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
+.pl-compare-helper {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--reader-surface, #f5f6f8);
+  color: var(--reader-muted, #5b6270);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-research-controls,
+  .pl-research-controls *,
+  .pl-research-controls *::before,
+  .pl-research-controls *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

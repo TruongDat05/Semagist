@@ -1,0 +1,139 @@
+.md-formatted-content .citation-link.citation-link {
+  display: inline;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 3px;
+  padding: 0 2px;
+  margin: 0 1px;
+  background: transparent;
+  color: var(--reader-accent-ink, #3b6291);
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 600;
+  vertical-align: super;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+.md-formatted-content .citation-link.citation-link:hover,
+.md-formatted-content .citation-link.citation-link.active {
+  background: color-mix(in srgb, var(--reader-accent-ink, #3b6291) 12%, transparent);
+  color: var(--reader-accent-ink, #294c76);
+  text-decoration: underline;
+  box-shadow: none;
+  transform: none;
+}
+.citation-link:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.citation-popover {
+  position: fixed;
+  z-index: 10020;
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(360px, calc(100dvh - 24px));
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--cite-line, light-dark(rgba(17, 17, 19, 0.12), rgba(255, 255, 255, 0.14)));
+  border-radius: 14px;
+  background: var(--cite-paper, light-dark(#ffffff, #141417));
+  color: var(--cite-ink, light-dark(#111113, #f5f5f7));
+  font-family: var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-size: 12.5px;
+  line-height: 1.6;
+  box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.18);
+  overflow-wrap: anywhere;
+  animation: citation-appear 160ms ease-out;
+}
+.citation-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.citation-popover-eyebrow {
+  letter-spacing: 0.01em;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cite-muted, light-dark(#5c5c63, #a1a1aa));
+}
+.citation-popover-head-link {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--cite-muted, light-dark(#5c5c63, #a1a1aa));
+  text-decoration: none;
+  cursor: pointer;
+  font-size: 12px;
+}
+.citation-popover-head-link:hover {
+  color: var(--cite-ink, light-dark(#111113, #f5f5f7));
+  background: light-dark(#f2f2f4, #1e1e22);
+}
+.citation-popover-title {
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--cite-ink, light-dark(#111113, #f5f5f7));
+}
+.citation-popover-location {
+  color: var(--cite-muted, light-dark(#5c5c63, #a1a1aa));
+  font-size: 11.5px;
+}
+.citation-popover-quote {
+  white-space: pre-wrap;
+  max-height: 140px;
+  overflow: auto;
+  border-inline-start: 2px solid light-dark(rgba(17, 17, 19, 0.25), rgba(255, 255, 255, 0.28));
+  padding-inline-start: 10px;
+  margin: 2px 0;
+  color: var(--cite-muted, light-dark(#5c5c63, #a1a1aa));
+  font-size: 12px;
+}
+.citation-popover-jump {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--cite-line, light-dark(rgba(17, 17, 19, 0.08), rgba(255, 255, 255, 0.1)));
+  padding: 9px 0 0;
+  margin-top: 2px;
+  color: var(--cite-ink, light-dark(#111113, #f5f5f7));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+.citation-popover-jump:hover {
+  opacity: 0.78;
+}
+.citation-popover-jump:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+@keyframes citation-appear {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .md-formatted-content .citation-link.citation-link,
+  .citation-popover {
+    animation: none;
+    transition: none;
+  }
+}

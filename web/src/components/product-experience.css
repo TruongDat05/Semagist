@@ -1,0 +1,420 @@
+/*
+ * Semagist — Vertical Staggered Miniature Windows Stylesheet
+ * Pattern: Compact macOS Windows inspired by "One click beside any arXiv paper"
+ * arranged in a balanced vertical zig-zag stagger with layered depth & scroll motion.
+ */
+
+.px-section {
+  position: relative;
+  scroll-margin-top: calc(var(--header-h, 64px) + 28px);
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  font-family: var(--font-sans);
+}
+
+.px-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.px-header-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 580px;
+}
+
+.px-section-kicker {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent-ink);
+}
+
+.px-heading {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(30px, 3.3vw, 42px);
+  font-weight: 600;
+  line-height: 1.24;
+  letter-spacing: -0.012em;
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+.px-lead {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+
+.px-header-cta {
+  flex-shrink: 0;
+}
+
+/* Vertical Staggered Stack of 3 Miniature macOS Windows */
+.px-stagger-stack {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 64px;
+  padding-block: 6px;
+}
+
+.px-stagger-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+  gap: 48px;
+  align-items: center;
+}
+
+.px-stagger-row:nth-child(3) {
+  padding-right: clamp(0px, 2.2vw, 28px);
+}
+
+.px-stagger-row.is-flipped {
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 0.78fr);
+  padding-left: clamp(0px, 1.4vw, 18px);
+}
+
+.px-stagger-row.is-flipped .px-stagger-copy {
+  order: 2;
+  justify-self: start;
+}
+
+.px-stagger-row.is-flipped .px-stagger-media {
+  order: 1;
+}
+
+.px-stagger-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  will-change: transform;
+}
+
+.px-surface-badge-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 5px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+}
+
+.px-surface-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.px-surface-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.px-surface-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  padding-left: 7px;
+  border-left: 1px solid var(--border);
+}
+
+.px-surface-heading {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: clamp(22px, 2.25vw, 28px);
+  font-weight: 600;
+  line-height: 1.24;
+  letter-spacing: -0.014em;
+  color: var(--ink);
+  max-width: 24ch;
+  text-wrap: balance;
+}
+
+.px-surface-lead {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.62;
+  color: var(--ink-secondary);
+  max-width: 44ch;
+}
+
+.px-meta-cta {
+  margin-top: 6px;
+  cursor: pointer;
+}
+
+/* Miniature Window Container with Dimensional Depth */
+.px-stagger-media {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.px-stagger-row.is-flipped .px-stagger-media {
+  justify-content: flex-start;
+}
+
+/* Soft ambient halo behind each staggered window */
+.px-stagger-media::before {
+  content: '';
+  position: absolute;
+  inset: -14px -18px;
+  border-radius: 26px;
+  background: radial-gradient(
+    ellipse 72% 62% at 50% 50%,
+    var(--accent-soft),
+    transparent 74%
+  );
+  pointer-events: none;
+  opacity: 0.72;
+  transition: opacity 280ms var(--ease);
+}
+
+.px-stagger-row.is-featured .px-stagger-media::before {
+  opacity: 0.96;
+}
+
+.px-stagger-row:hover .px-stagger-media::before {
+  opacity: 1;
+}
+
+.px-window-float {
+  position: relative;
+  width: 100%;
+  max-width: 610px;
+  will-change: transform;
+}
+
+.px-stagger-row.is-featured .px-window-float {
+  max-width: 640px;
+}
+
+.px-mini-window {
+  position: relative;
+  width: 100%;
+  border-radius: 14px;
+  box-shadow:
+    0 26px 56px -18px rgba(15, 23, 42, 0.18),
+    0 10px 24px -10px rgba(15, 23, 42, 0.08),
+    0 0 0 1px rgba(15, 23, 42, 0.03);
+  transition:
+    transform 280ms var(--ease),
+    box-shadow 280ms var(--ease),
+    border-color 220ms var(--ease);
+}
+
+.px-stagger-row.is-featured .px-mini-window {
+  border-color: var(--accent-border);
+  box-shadow:
+    0 32px 68px -18px rgba(15, 23, 42, 0.22),
+    0 12px 28px -10px rgba(15, 23, 42, 0.11),
+    0 0 0 1px var(--accent-soft);
+}
+
+[data-theme='dark'] .px-mini-window {
+  box-shadow:
+    0 28px 60px -14px rgba(0, 0, 0, 0.74),
+    0 10px 24px -8px rgba(0, 0, 0, 0.54);
+}
+
+[data-theme='dark'] .px-stagger-row.is-featured .px-mini-window {
+  border-color: rgba(96, 165, 250, 0.34);
+  box-shadow:
+    0 34px 72px -14px rgba(0, 0, 0, 0.86),
+    0 12px 28px -8px rgba(0, 0, 0, 0.62),
+    0 0 0 1px rgba(96, 165, 250, 0.14);
+}
+
+.px-stagger-row:hover .px-mini-window {
+  transform: translateY(-4px);
+  border-color: var(--accent-border);
+  box-shadow:
+    0 34px 72px -18px rgba(15, 23, 42, 0.23),
+    0 14px 30px -10px rgba(15, 23, 42, 0.11);
+}
+
+[data-theme='dark'] .px-stagger-row:hover .px-mini-window {
+  box-shadow:
+    0 36px 78px -14px rgba(0, 0, 0, 0.9),
+    0 14px 32px -8px rgba(0, 0, 0, 0.68);
+}
+
+.px-mini-titlebar {
+  height: 36px;
+  padding: 0 14px;
+  grid-template-columns: 68px 1fr 68px;
+}
+
+.px-mini-titlebar .macos-traffic-lights {
+  gap: 7px;
+}
+
+.px-mini-titlebar .macos-dot {
+  width: 10.5px;
+  height: 10.5px;
+}
+
+.px-mini-titlebar .macos-titlebar-label {
+  font-size: 12px;
+}
+
+.px-mini-titlebar .macos-titlebar-meta {
+  font-size: 10.5px;
+}
+
+.px-image-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.px-media-shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    var(--bg-subtle) 0%,
+    var(--bg-surface-hover) 50%,
+    var(--bg-subtle) 100%
+  );
+  background-size: 200% 100%;
+  animation: pxShimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes pxShimmer {
+  0% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -40% 0;
+  }
+}
+
+.px-media-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+  opacity: 0;
+  transition:
+    opacity 240ms var(--ease),
+    transform 420ms var(--ease);
+}
+
+.px-media-img.is-loaded {
+  opacity: 1;
+}
+
+.px-stagger-row:hover .px-media-img.is-loaded {
+  transform: scale(1.018);
+}
+
+.px-mock-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--ink-secondary);
+  font-size: 14px;
+}
+
+/* Tablet & Mobile Responsive */
+@media (max-width: 900px) {
+  .px-section {
+    scroll-margin-top: calc(var(--header-h, 64px) + 52px);
+    gap: 36px;
+  }
+
+  .px-stagger-stack {
+    gap: 44px;
+    padding-block: 0;
+  }
+
+  .px-stagger-row,
+  .px-stagger-row.is-flipped,
+  .px-stagger-row:nth-child(3) {
+    grid-template-columns: 1fr;
+    gap: 20px;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .px-stagger-row .px-stagger-media,
+  .px-stagger-row.is-flipped .px-stagger-media {
+    order: 1;
+    justify-content: center;
+  }
+
+  .px-stagger-row .px-stagger-copy,
+  .px-stagger-row.is-flipped .px-stagger-copy {
+    order: 2;
+    justify-self: start;
+  }
+
+  .px-window-float,
+  .px-stagger-row.is-featured .px-window-float {
+    max-width: 640px;
+  }
+}
+
+@media (max-width: 600px) {
+  .px-stagger-stack {
+    gap: 36px;
+  }
+
+  .px-mini-titlebar {
+    height: 32px;
+    padding: 0 10px;
+    grid-template-columns: 56px 1fr 56px;
+  }
+
+  .px-mini-titlebar .macos-dot {
+    width: 9px;
+    height: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .px-media-shimmer {
+    animation: none;
+  }
+
+  .px-window-float,
+  .px-stagger-copy {
+    will-change: auto;
+  }
+
+  .px-stagger-row:hover .px-mini-window,
+  .px-stagger-row:hover .px-media-img.is-loaded {
+    transform: none;
+  }
+}

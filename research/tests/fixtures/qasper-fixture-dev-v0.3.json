@@ -1,0 +1,16 @@
+{
+  "fixture-paper": {
+    "title": "A measured fixture, not a scientific benchmark",
+    "abstract": "Method X is evaluated on Alpha.",
+    "full_text": [
+      {"section_name": "Dataset", "paragraphs": ["Dataset is Alpha."]},
+      {"section_name": "Results", "paragraphs": ["Method X achieves test F1 78.4. Baseline achieves test F1 75.2.", "The method does not use external data."]}
+    ],
+    "qas": [
+      {"question_id": "fixture-dataset", "question": "Which dataset is used?", "answers": [{"answer": {"unanswerable": false, "extractive_spans": ["Alpha"], "free_form_answer": "", "yes_no": null, "evidence": ["Dataset is Alpha."]}}]},
+      {"question_id": "fixture-no", "question": "Does the method use external data?", "answers": [{"answer": {"unanswerable": false, "extractive_spans": [], "free_form_answer": "", "yes_no": false, "evidence": ["The method does not use external data."]}}]},
+      {"question_id": "fixture-metric", "question": "What are Method X and baseline test F1 scores?", "answers": [{"answer": {"unanswerable": false, "extractive_spans": [], "free_form_answer": "78.4 and 75.2", "yes_no": null, "evidence": ["Method X achieves test F1 78.4. Baseline achieves test F1 75.2."]}}]},
+      {"question_id": "fixture-missing", "question": "What GPU power was measured?", "answers": [{"answer": {"unanswerable": true, "extractive_spans": [], "free_form_answer": "", "yes_no": null, "evidence": []}}]}
+    ]
+  }
+}

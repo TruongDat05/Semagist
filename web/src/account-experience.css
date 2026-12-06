@@ -1,0 +1,725 @@
+/* Account surfaces share Semagist Home's warm editorial typography and soft calm palette; the research workspace keeps its own theme. */
+:is(.auth-access-dialog, .acct-settings-dialog, .pl-acct-popover, .usage-shell, .pl-benefits-panel, .pl-checkout-modal, .usage-submodal, .pl-portal-shell, .pl-return-shell) {
+  --acct-font-display: 'Playfair Display Variable', 'Playfair Display', Georgia, 'Times New Roman', serif;
+  --acct-font-sans: 'Manrope', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --acct-font-mono: 'Geist Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-display: var(--acct-font-display);
+  --font-sans: var(--acct-font-sans);
+  --font-mono: var(--acct-font-mono);
+  --account-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --account-duration: 240ms;
+
+  /* Light Mode — Warm Editorial Ivory matching Semagist Home */
+  --bg-canvas: #faf7f2;
+  --bg-surface: #fffdf9;
+  --bg-subtle: #f3eee6;
+  --bg-surface-hover: #ece5da;
+  --border: rgba(28, 25, 23, 0.10);
+  --border-subtle: rgba(28, 25, 23, 0.06);
+  --border-strong: rgba(28, 25, 23, 0.18);
+  --ink: #1c1917;
+  --ink-secondary: #4a433d;
+  --ink-muted: #6c635b;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-ink: #1d4ed8;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(37, 99, 235, 0.075);
+  --accent-border: rgba(37, 99, 235, 0.22);
+  --acct-featured-bg: linear-gradient(180deg, rgba(37, 99, 235, 0.045) 0%, rgba(255, 253, 249, 0.96) 52%);
+  --verified-bg: rgba(21, 128, 61, 0.08);
+  --verified-ink: #15803d;
+  --verified-border: rgba(21, 128, 61, 0.22);
+  --warn-bg: rgba(180, 83, 9, 0.08);
+  --warn-ink: #92400e;
+  --warn-border: rgba(180, 83, 9, 0.24);
+  --danger-bg: rgba(185, 28, 28, 0.075);
+  --danger-ink: #b91c1c;
+  --danger-border: rgba(185, 28, 28, 0.22);
+  --shadow-xs: 0 1px 2px rgba(28, 25, 23, 0.04);
+  --shadow-paper: 0 28px 68px -22px rgba(28, 25, 23, 0.22), 0 4px 16px -4px rgba(28, 25, 23, 0.06), 0 0 0 1px rgba(28, 25, 23, 0.05);
+  --shadow-popover: 0 20px 48px -14px rgba(28, 25, 23, 0.16), 0 4px 12px -4px rgba(28, 25, 23, 0.05), 0 0 0 1px rgba(28, 25, 23, 0.05);
+  --shadow-card-hover: 0 14px 32px -12px rgba(28, 25, 23, 0.12), 0 2px 6px -1px rgba(28, 25, 23, 0.04);
+
+  font-family: var(--acct-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+[data-theme='dark'] :is(.auth-access-dialog, .acct-settings-dialog, .pl-acct-popover, .usage-shell, .pl-benefits-panel, .pl-checkout-modal, .usage-submodal, .pl-portal-shell, .pl-return-shell) {
+  /* Dark Mode — Deep Velvet Slate matching Semagist Home */
+  --bg-canvas: #0f141c;
+  --bg-surface: #151c27;
+  --bg-subtle: #1c2432;
+  --bg-surface-hover: #232d3f;
+  --border: rgba(226, 232, 240, 0.10);
+  --border-subtle: rgba(226, 232, 240, 0.06);
+  --border-strong: rgba(226, 232, 240, 0.18);
+  --ink: #eef2f8;
+  --ink-secondary: #c4cedf;
+  --ink-muted: #93a1b7;
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-ink: #7cb3ff;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(96, 165, 250, 0.12);
+  --accent-border: rgba(96, 165, 250, 0.28);
+  --acct-featured-bg: linear-gradient(180deg, rgba(59, 130, 246, 0.09) 0%, rgba(21, 28, 39, 0.98) 54%);
+  --verified-bg: rgba(34, 197, 94, 0.13);
+  --verified-ink: #4ade80;
+  --verified-border: rgba(74, 222, 128, 0.26);
+  --warn-bg: rgba(245, 158, 11, 0.13);
+  --warn-ink: #fbbf24;
+  --warn-border: rgba(251, 191, 36, 0.28);
+  --danger-bg: rgba(239, 68, 68, 0.14);
+  --danger-ink: #f87171;
+  --danger-border: rgba(248, 113, 113, 0.28);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-paper: 0 32px 76px -18px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(226, 232, 240, 0.07);
+  --shadow-popover: 0 22px 52px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(226, 232, 240, 0.08);
+  --shadow-card-hover: 0 16px 36px -12px rgba(0, 0, 0, 0.56);
+}
+
+:is(.acct-settings-dialog, .pl-acct-popover, .usage-shell, .usage-submodal, .pl-pricing-wrap, .pl-checkout-modal, .pl-portal-shell, .pl-return-shell) :is(button, a, input, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.pl-acct-popover :is(button, a):focus-visible {
+  outline-offset: -2px;
+}
+
+:is(.acct-settings-dialog, .pl-acct-popover, .usage-shell, .usage-submodal, .pl-pricing-wrap, .pl-checkout-modal, .pl-portal-shell, .pl-return-shell) button {
+  cursor: pointer;
+}
+
+:is(.acct-settings-dialog, .pl-acct-popover, .usage-shell, .usage-submodal, .pl-pricing-wrap, .pl-checkout-modal, .pl-portal-shell, .pl-return-shell) button:disabled {
+  cursor: default;
+}
+
+/* Soft rounded primary & secondary actions scoped strictly to Account surfaces */
+:is(.acct-settings-dialog, .usage-shell, .usage-submodal, .pl-checkout-modal, .pl-portal-shell, .pl-return-shell) .btn {
+  font-family: var(--acct-font-sans);
+  border-radius: 9999px;
+  transition:
+    background-color 180ms var(--account-ease),
+    border-color 180ms var(--account-ease),
+    color 180ms var(--account-ease),
+    box-shadow 180ms var(--account-ease),
+    transform 160ms var(--account-ease);
+}
+
+:is(.acct-settings-dialog, .usage-shell, .usage-submodal, .pl-checkout-modal, .pl-portal-shell, .pl-return-shell) .btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px -8px rgba(37, 99, 235, 0.45);
+}
+
+:is(.acct-settings-dialog, .usage-shell, .usage-submodal, .pl-checkout-modal, .pl-portal-shell, .pl-return-shell) .btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Settings dialog: warm editorial rail and soft content column */
+.auth-dialog.acct-settings-dialog {
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  max-width: 890px;
+  height: min(710px, calc(100dvh - 56px));
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-paper);
+}
+
+.acct-settings-dialog .auth-account-header {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 20px 26px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  align-items: center;
+  background: var(--bg-surface);
+}
+
+.acct-settings-heading h2 {
+  margin: 0;
+  font-family: var(--acct-font-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.acct-settings-heading p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+
+.acct-settings-dialog .auth-close-btn {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink-muted);
+  transition: background-color 160ms var(--account-ease), color 160ms var(--account-ease), border-color 160ms var(--account-ease);
+}
+
+.acct-settings-dialog .auth-close-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--ink);
+  border-color: var(--border-strong);
+}
+
+.acct-settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 12px;
+  background: var(--bg-canvas);
+  border-right: 1px solid var(--border-subtle);
+  min-height: 0;
+  overflow: auto;
+}
+
+.acct-settings-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  border: 0;
+  border-radius: 10px;
+  padding: 0 12px;
+  text-align: left;
+  background: transparent;
+  color: var(--ink-secondary);
+  transition: color 180ms var(--account-ease);
+}
+
+.acct-settings-tab-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.acct-settings-tab > svg {
+  position: relative;
+  z-index: 1;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--ink-muted);
+  transition: color 180ms var(--account-ease);
+}
+
+.acct-settings-tab > span:not(.acct-settings-tab-pill) {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.acct-settings-tab strong {
+  font-size: 13.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acct-settings-tab small {
+  display: none;
+}
+
+.acct-settings-tab:hover {
+  color: var(--ink);
+}
+
+.acct-settings-tab:hover > svg {
+  color: var(--ink);
+}
+
+.acct-settings-tab.is-active {
+  color: var(--ink);
+}
+
+.acct-settings-tab.is-active strong {
+  font-weight: 650;
+}
+
+.acct-settings-tab.is-active > svg {
+  color: var(--ink);
+}
+
+.acct-nav-identity {
+  margin-top: auto;
+  padding: 14px 8px 2px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.acct-nav-identity .acct-avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink);
+}
+
+.acct-nav-identity > span:last-child {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.acct-nav-identity strong,
+.acct-nav-identity small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acct-nav-identity strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.acct-nav-identity small {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.acct-settings-content {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 26px 30px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding: 24px;
+  outline: none;
+}
+
+.acct-settings-content > .auth-form,
+.acct-settings-content > .account-panel-enter > .auth-form,
+.acct-settings-content > div > .auth-form {
+  gap: 20px;
+  margin: 0;
+}
+
+.acct-settings-content .auth-title {
+  font-family: var(--acct-font-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.acct-settings-content .auth-subtitle {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+}
+
+.acct-settings-content .acct-identity {
+  align-items: flex-start;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.acct-settings-content .acct-identity-email {
+  white-space: normal;
+  line-height: 1.55;
+  margin-top: 4px;
+  color: var(--ink-muted);
+}
+
+.acct-settings-content .auth-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.acct-settings-content .auth-input {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-family: inherit;
+  min-height: 42px;
+  font-size: 13.5px;
+  color: var(--ink);
+  transition: border-color 180ms var(--account-ease), box-shadow 180ms var(--account-ease), background-color 180ms var(--account-ease);
+}
+
+.acct-settings-content .auth-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.acct-settings-content .auth-input:disabled,
+.acct-settings-content .auth-input.is-readonly {
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  opacity: 1;
+}
+
+.acct-settings-content .auth-interest-chip {
+  padding: 6px 12px;
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  border-radius: 9999px;
+}
+
+.acct-settings-content .auth-interest-chip:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.acct-settings-content .auth-interest-chip.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.acct-settings-content .auth-field {
+  gap: 7px;
+}
+
+.acct-settings-content .auth-field-hint {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+}
+
+.acct-settings-content .auth-security-card {
+  padding: 18px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  gap: 14px;
+}
+
+.acct-settings-content .auth-provider-row {
+  background: var(--bg-surface);
+  border-color: var(--border);
+  border-radius: 12px;
+}
+
+.acct-settings-content .auth-account-actions {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.acct-settings-content .auth-account-actions .btn {
+  min-height: 40px;
+  padding-inline: 18px;
+  border-radius: 9999px;
+}
+
+.acct-account-details {
+  padding: 18px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+
+.acct-account-details h3,
+.acct-preference-section h3 {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.acct-account-details dl {
+  margin: 0;
+  display: grid;
+  gap: 11px;
+}
+
+.acct-account-details dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+  font-size: 13px;
+}
+
+.acct-account-details dt {
+  flex: none;
+  color: var(--ink-muted);
+}
+
+.acct-account-details dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.acct-preference-section {
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.acct-preference-section h3 {
+  margin-bottom: 4px;
+  font-size: 14px;
+}
+
+.acct-preference-section p {
+  font-size: 13px;
+  color: var(--ink-muted);
+  margin: 0 0 14px;
+  line-height: 1.55;
+}
+
+.acct-theme-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.acct-theme-option {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-surface);
+  color: var(--ink);
+  transition: background-color 180ms var(--account-ease), border-color 180ms var(--account-ease), box-shadow 180ms var(--account-ease), transform 180ms var(--account-ease);
+}
+
+.acct-theme-option:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas);
+  transform: translateY(-1px);
+}
+
+.acct-theme-option.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.acct-theme-option > span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 6px 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.acct-theme-check {
+  margin-left: auto;
+  color: var(--accent-ink);
+}
+
+.acct-theme-preview {
+  height: 84px;
+  border-radius: 9px;
+  padding: 16px 16px 16px 28%;
+  display: grid;
+  gap: 8px;
+  border: 1px solid rgba(28, 25, 23, 0.1);
+  background: linear-gradient(90deg, #f3eee6 24%, #fffdf9 24%);
+}
+
+.acct-theme-preview i {
+  background: #e5ded3;
+  border-radius: 4px;
+  height: 7px;
+}
+
+.acct-theme-preview i:first-child {
+  background: #2563eb;
+  width: 52%;
+}
+
+.acct-theme-preview i:last-child {
+  width: 74%;
+}
+
+.acct-theme-preview.is-dark {
+  border-color: rgba(226, 232, 240, 0.12);
+  background: linear-gradient(90deg, #0f141c 24%, #151c27 24%);
+}
+
+.acct-theme-preview.is-dark i:not(:first-child) {
+  background: #2b3648;
+}
+
+.acct-save-hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+  margin: 0;
+}
+
+.acct-save-hint svg {
+  flex: none;
+  color: var(--verified-ink);
+}
+
+@media (max-width: 680px) {
+  .auth-dialog.acct-settings-dialog {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    height: calc(100dvh - 24px);
+    max-height: calc(100dvh - 24px);
+    border-radius: 18px;
+  }
+
+  .acct-settings-dialog .auth-account-header {
+    padding: 16px 20px;
+    gap: 12px;
+  }
+
+  .acct-settings-heading h2 {
+    font-size: 20px;
+  }
+
+  .acct-settings-nav {
+    flex-direction: row;
+    gap: 4px;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    overflow-x: auto;
+  }
+
+  .acct-settings-tab {
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 0 8px;
+    min-width: 0;
+  }
+
+  .acct-settings-tab strong {
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+
+  .acct-settings-tab > svg {
+    width: 15px;
+    margin: 0;
+  }
+
+  .acct-nav-identity {
+    display: none;
+  }
+
+  .acct-settings-content {
+    padding: 20px;
+  }
+
+  .acct-settings-content .auth-account-actions .btn {
+    min-height: 42px;
+  }
+
+  .acct-settings-content .auth-input {
+    font-size: 16px;
+  }
+
+  .acct-account-details dl > div {
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .acct-account-details dd {
+    text-align: left;
+  }
+
+  .acct-theme-options {
+    gap: 10px;
+  }
+}
+
+/* Entrance, tab-switch, and overlay motion — never re-runs on background data polling */
+@keyframes accountPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes accountItemEnter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes accountOverlayEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.account-panel-enter {
+  min-width: 0;
+  animation: accountPanelEnter var(--account-duration, 240ms) var(--account-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+.account-panel-enter > :nth-child(-n + 4) {
+  animation: accountItemEnter 240ms var(--account-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+.account-panel-enter > :nth-child(2) {
+  animation-delay: 35ms;
+}
+
+.account-panel-enter > :nth-child(3) {
+  animation-delay: 70ms;
+}
+
+.account-panel-enter > :nth-child(4) {
+  animation-delay: 105ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.auth-access-dialog, .acct-settings-dialog, .pl-acct-popover, .usage-shell, .usage-submodal, .pl-checkout-modal, .pl-portal-shell, .pl-return-shell),
+  :is(.auth-access-dialog, .acct-settings-dialog, .pl-acct-popover, .usage-shell, .usage-submodal, .pl-checkout-modal, .pl-portal-shell, .pl-return-shell) *,
+  .account-panel-enter,
+  .account-panel-enter > * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
