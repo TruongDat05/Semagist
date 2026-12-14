@@ -26,6 +26,7 @@
 
 # Python environments and caches
 .venv/
+.venv-*/
 venv/
 __pycache__/
 *.py[cod]
@@ -156,3 +157,34 @@ Desktop.ini
 /.semagist-*.lock
 /.claude/
 /.superpowers/
+
+# Public evaluation release: track only the reviewed artifact inventory.
+# Keep new raw runs, grader receipts, local caches, and drafts private by default.
+# When adding a public artifact, update this allowlist and evaluation/manifest.json.
+/evaluation/**
+!/evaluation/**/
+!/evaluation/METHODOLOGY.md
+!/evaluation/README.md
+!/evaluation/figures/README.md
+!/evaluation/figures/benchmark_progression.pdf
+!/evaluation/figures/benchmark_progression.png
+!/evaluation/figures/benchmark_progression.svg
+!/evaluation/figures/discovery_ablation.pdf
+!/evaluation/figures/discovery_ablation.png
+!/evaluation/figures/discovery_ablation.svg
+!/evaluation/figures/provenance.json
+!/evaluation/figures/validation_comparison.pdf
+!/evaluation/figures/validation_comparison.png
+!/evaluation/figures/validation_comparison.svg
+!/evaluation/manifest.json
+!/evaluation/requirements.txt
+!/evaluation/results/arxiv_research_bench/test_400/baselines_protocol_a.json
+!/evaluation/results/arxiv_research_bench/test_400/paired_4way_test.csv
+!/evaluation/results/arxiv_research_bench/test_400/semagist_v1_0_ablation.json
+!/evaluation/results/arxiv_research_bench/test_400/semagist_v1_0_base_protocol_a.json
+!/evaluation/results/arxiv_research_bench/test_400/semagist_v1_0_scores.json
+!/evaluation/results/arxiv_research_bench/valid_48_discovery/discovery_validation.json
+!/evaluation/results/leaderboard.csv
+!/evaluation/results/leaderboard.json
+!/evaluation/scripts/generate_figures.py
+!/evaluation/scripts/verify_results.py
