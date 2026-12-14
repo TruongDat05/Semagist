@@ -5,3 +5,7 @@ web/public/motion/project.js -whitespace
 
 # Retain third-party license text exactly as distributed.
 extension/licenses/* -whitespace
+
+# Preserve generated SVGs and the original paired CSV without line-ending conversion.
+evaluation/figures/*.svg -text -whitespace
+evaluation/results/arxiv_research_bench/test_400/paired_4way_test.csv -text whitespace=cr-at-eol

@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.1",
+  "project": "Semagist",
+  "release": "v1.0",
+  "benchmark": "ArxivResearchBench",
+  "dataset_url": "https://huggingface.co/datasets/TruongDat05/ArxivResearchBench",
+  "splits_reported": {
+    "test": {
+      "samples": 400,
+      "provided_papers": 302,
+      "literature_discovery": 98,
+      "normal": 200,
+      "deep_research": 200
+    },
+    "validation_discovery_gate": {
+      "samples": 48,
+      "normal": 17,
+      "deep_research": 31
+    }
+  },
+  "checksums": {
+    "METHODOLOGY.md": "2c934431a13816a8215ae6903ef40f17c6e6fbd1eccb3341bbf3455b6455bdc6",
+    "README.md": "dd43fcbdef652d79308f3cc829b511d2c70039d16d3c6b5495aa8bfdc5eb5a38",
+    "figures/README.md": "6988fb05e6bfdbafc1f4ac6d5f1f0e191afb90007b15b62018f3782ae3d70aa2",
+    "figures/benchmark_progression.pdf": "28b088f42c9616093cb5ccc7743e7e40960b99e4bb93fdb7adf6a7b56aebb2cf",
+    "figures/benchmark_progression.png": "ca60c964663e5fd8af209264ca7cb5fd4dcc00b857b2f1b61c7b5ca144897acb",
+    "figures/benchmark_progression.svg": "f8dadae697258586733dc7314ee8379b03e2783a9298bffa3c1c1cb4f4006962",
+    "figures/discovery_ablation.pdf": "d1e615006136cebc94f050ca8748fc93957db5a9f2558e81c0baaa6844b9367c",
+    "figures/discovery_ablation.png": "af25cafda2ae0aa1b6eb02e6d507c5454e76885dcc1a84e602ac19f71f7accae",
+    "figures/discovery_ablation.svg": "e5baeaf277fb7bb9d366c77cfe3440f320e7c0dacddc8ee8330b11e433bc0649",
+    "figures/provenance.json": "d1a771dfe2fdd388c8aeedc1c7ae76fbc79b3def7b25540cbb652d46e8f0f194",
+    "figures/validation_comparison.pdf": "cf28bc0b6c18fb718f650104f33bcb4f3bd4f558a79671545c59451a762b799c",
+    "figures/validation_comparison.png": "2dddae30df2a2e02632c446c1ca2b75e0a8e4117bca7170b22d0d59cee26d468",
+    "figures/validation_comparison.svg": "0092cde58e30a6168693dbbb12ba474b8486c4d13394538f22c1b3cf2af8df5a",
+    "requirements.txt": "86043f50c90f6f52cdfb6e97325adff33e899c820f2bd01b71cd84a5b13548de",
+    "results/arxiv_research_bench/test_400/baselines_protocol_a.json": "2aac9f507321bf769c05b92a6749b48db5b536bf51af74991df24cf870d0677a",
+    "results/arxiv_research_bench/test_400/paired_4way_test.csv": "dc39a4bbbe56cc13cf933bc22bf4c57647301183019071c43a16fd0ab6692d73",
+    "results/arxiv_research_bench/test_400/semagist_v1_0_ablation.json": "645594fc124083d01c270f3c37aa1581b70fb8dc7b477a56ca2370e612b848e0",
+    "results/arxiv_research_bench/test_400/semagist_v1_0_base_protocol_a.json": "940101d9186b071101a6861daee0337c538db4ae1c568a9edcdbe216e1096601",
+    "results/arxiv_research_bench/test_400/semagist_v1_0_scores.json": "d0e9a2c39ba6fe647e2ea7c1716dd7464ffa7256f28221a3957de4ef12266e1f",
+    "results/arxiv_research_bench/valid_48_discovery/discovery_validation.json": "a91e30f46b381c449746173f2865421b43cd7d9c27d076edbc0452a058647d63",
+    "results/leaderboard.csv": "1ced0df604e106e1ed9a7c156b1523cd2b7911b2ab86b51f2745fd1ed6bbfda0",
+    "results/leaderboard.json": "156c842a0fe0b95d2ae2242f5c2ee893f562a74556f5bbcf529d89249a830d91",
+    "scripts/generate_figures.py": "96023c05922f448ee4c4a95f5869475e8fddb515ccb02ade6b7ae1665b8835c2",
+    "scripts/verify_results.py": "fa67f4a93f40dff01c7f0e5402649e3a93bdb435aa8cb150d321ab9c0eddbfab"
+  },
+  "configurations": [
+    "B0",
+    "B1",
+    "B2",
+    "v0-proto",
+    "semagist-v1.0-base",
+    "semagist-v1.0-layout",
+    "semagist-v1.0-early",
+    "semagist-v1.0"
+  ],
+  "evaluation_protocols": {
+    "protocol_a": "Historical baseline comparison and frozen-base bridge",
+    "protocol_b": "Four-way architecture ablation and Discovery validation comparison"
+  },
+  "publication_scope": "Recorded results and figures; evaluator identities and internal experiment metadata omitted.",
+  "interpretation_note": "Includes test-informed refinement; no claim of an untouched holdout, protocol equivalence, or current-source parity."
+}

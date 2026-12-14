@@ -1,0 +1,192 @@
+{
+  "dataset": "TruongDat05/ArxivResearchBench",
+  "dataset_url": "https://huggingface.co/datasets/TruongDat05/ArxivResearchBench",
+  "split": "test",
+  "system_id": "semagist-v1.0",
+  "rubric_sha256": "7255d44d961e5ada3cfa34845b287ede769718cf6227bb2d12de24c32f64b674",
+  "early_read_triggered": 37,
+  "normal_36k_budget_expanded": 35,
+  "costs_usd": {
+    "evaluation_usd": 3.14093785,
+    "pipeline_usd": 2.465887458,
+    "indexing_usd": 0.0
+  },
+  "groups": [
+    {
+      "task": "all",
+      "mode": "all",
+      "n": 400,
+      "status": {
+        "completed": 354,
+        "partial": 42,
+        "failed": 4
+      },
+      "early_read_count": 37,
+      "expanded_36k_count": 35,
+      "hall_count": 6,
+      "major_count": 5,
+      "quality": 0.9169833125,
+      "pass_rate": 0.8475,
+      "hallucination": 0.015,
+      "major": 0.0125,
+      "latency_s": 28.38156572367256,
+      "pipeline_usd": 0.006164718645
+    },
+    {
+      "task": "all",
+      "mode": "normal",
+      "n": 200,
+      "status": {
+        "completed": 188,
+        "partial": 12
+      },
+      "early_read_count": 21,
+      "expanded_36k_count": 35,
+      "hall_count": 6,
+      "major_count": 5,
+      "quality": 0.91211665,
+      "pass_rate": 0.8675,
+      "hallucination": 0.03,
+      "major": 0.025,
+      "latency_s": 12.62457842112988,
+      "pipeline_usd": 0.0026190633
+    },
+    {
+      "task": "all",
+      "mode": "deep_research",
+      "n": 200,
+      "status": {
+        "completed": 166,
+        "partial": 30,
+        "failed": 4
+      },
+      "early_read_count": 16,
+      "expanded_36k_count": 0,
+      "hall_count": 0,
+      "major_count": 0,
+      "quality": 0.921849975,
+      "pass_rate": 0.8275,
+      "hallucination": 0,
+      "major": 0,
+      "latency_s": 44.138553026215234,
+      "pipeline_usd": 0.00971037399
+    },
+    {
+      "task": "provided_papers",
+      "mode": "all",
+      "n": 302,
+      "status": {
+        "completed": 273,
+        "partial": 25,
+        "failed": 4
+      },
+      "early_read_count": 0,
+      "expanded_36k_count": 0,
+      "hall_count": 6,
+      "major_count": 5,
+      "quality": 0.9252814569536424,
+      "pass_rate": 0.8741721854304636,
+      "hallucination": 0.019867549668874173,
+      "major": 0.016556291390728478,
+      "latency_s": 27.294345879003366,
+      "pipeline_usd": 0.006112912569536424
+    },
+    {
+      "task": "provided_papers",
+      "mode": "normal",
+      "n": 157,
+      "status": {
+        "completed": 149,
+        "partial": 8
+      },
+      "early_read_count": 0,
+      "expanded_36k_count": 0,
+      "hall_count": 6,
+      "major_count": 5,
+      "quality": 0.9162314012738854,
+      "pass_rate": 0.8757961783439491,
+      "hallucination": 0.03821656050955414,
+      "major": 0.03184713375796178,
+      "latency_s": 11.59719561339478,
+      "pipeline_usd": 0.0025643607006369425
+    },
+    {
+      "task": "provided_papers",
+      "mode": "deep_research",
+      "n": 145,
+      "status": {
+        "completed": 124,
+        "partial": 17,
+        "failed": 4
+      },
+      "early_read_count": 0,
+      "expanded_36k_count": 0,
+      "hall_count": 0,
+      "major_count": 0,
+      "quality": 0.9350804827586207,
+      "pass_rate": 0.8724137931034482,
+      "hallucination": 0,
+      "major": 0,
+      "latency_s": 44.29057064935197,
+      "pipeline_usd": 0.009955137696551724
+    },
+    {
+      "task": "literature_discovery",
+      "mode": "all",
+      "n": 98,
+      "status": {
+        "completed": 81,
+        "partial": 17
+      },
+      "early_read_count": 37,
+      "expanded_36k_count": 35,
+      "hall_count": 0,
+      "major_count": 0,
+      "quality": 0.8914114795918368,
+      "pass_rate": 0.7653061224489796,
+      "hallucination": 0,
+      "major": 0,
+      "latency_s": 31.731977898061295,
+      "pipeline_usd": 0.00632436593877551
+    },
+    {
+      "task": "literature_discovery",
+      "mode": "normal",
+      "n": 43,
+      "status": {
+        "completed": 39,
+        "partial": 4
+      },
+      "early_read_count": 21,
+      "expanded_36k_count": 35,
+      "hall_count": 0,
+      "major_count": 0,
+      "quality": 0.897093023255814,
+      "pass_rate": 0.8372093023255814,
+      "hallucination": 0,
+      "major": 0,
+      "latency_s": 16.375720300534784,
+      "pipeline_usd": 0.002818791395348837
+    },
+    {
+      "task": "literature_discovery",
+      "mode": "deep_research",
+      "n": 55,
+      "status": {
+        "completed": 42,
+        "partial": 13
+      },
+      "early_read_count": 16,
+      "expanded_36k_count": 0,
+      "hall_count": 0,
+      "major_count": 0,
+      "quality": 0.8869695454545454,
+      "pass_rate": 0.7090909090909091,
+      "hallucination": 0,
+      "major": 0,
+      "latency_s": 43.73777929249111,
+      "pipeline_usd": 0.009065087854545455
+    }
+  ],
+  "evaluation_protocol": "protocol_b"
+}

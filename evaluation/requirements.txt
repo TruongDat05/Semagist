@@ -1,0 +1,3 @@
+# Only needed for figure rendering; result verification uses the Python standard library.
+matplotlib>=3.8,<4
+numpy>=1.24,<3

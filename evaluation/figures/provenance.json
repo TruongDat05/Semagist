@@ -1,0 +1,20 @@
+{
+  "figure_width_inches": 6.75,
+  "png_dpi": 400,
+  "renderer": {
+    "matplotlib": "3.10.9",
+    "numpy": "2.2.6",
+    "font": "DejaVu Serif",
+    "pdf_fonttype": 42
+  },
+  "source_sha256": {
+    "results/leaderboard.json": "156c842a0fe0b95d2ae2242f5c2ee893f562a74556f5bbcf529d89249a830d91",
+    "results/arxiv_research_bench/test_400/semagist_v1_0_ablation.json": "645594fc124083d01c270f3c37aa1581b70fb8dc7b477a56ca2370e612b848e0",
+    "results/arxiv_research_bench/valid_48_discovery/discovery_validation.json": "a91e30f46b381c449746173f2865421b43cd7d9c27d076edbc0452a058647d63"
+  },
+  "figures": [
+    "benchmark_progression",
+    "discovery_ablation",
+    "validation_comparison"
+  ]
+}
