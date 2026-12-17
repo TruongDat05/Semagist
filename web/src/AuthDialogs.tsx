@@ -347,7 +347,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   initialErrorBanner = null,
   onResetCompleted,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const titleId = useId();
   const fieldIdPrefix = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -433,6 +433,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotError, setForgotError] = useState<string | null>(null);
   const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
+  const [forgotCode, setForgotCode] = useState<string>();
   const [forgotSubmitting, setForgotSubmitting] = useState(false);
 
   const [resetToken, setResetToken] = useState<string | null>(initialResetToken);
@@ -879,6 +880,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (forgotSubmitting) return;
+    setForgotCode(undefined);
     setForgotError(null);
     setForgotSuccess(null);
 
@@ -904,14 +907,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       });
       setForgotSuccess(
         response.message ||
-          'If an account exists for that email, password reset instructions have been sent.',
+          'Check your inbox for the password reset link.',
       );
     } catch (err) {
       const message =
         err instanceof AccountApiError
           ? err.detail
           : 'Unable to process your request right now. Please try again.';
-      setForgotError(message);
+      setForgotCode(err instanceof AccountApiError ? err.code : undefined);
+      setForgotError(err instanceof AccountApiError && err.code === 'account_not_found' && locale === 'vi'
+        ? 'Tài khoản không tồn tại. Vui lòng đăng ký.'
+        : message);
     } finally {
       if (turnstile.enabled) bumpTurnstileReset();
       setForgotSubmitting(false);
@@ -1640,6 +1646,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="auth-alert is-error" role="alert">
                 <AlertCircle size={17} strokeWidth={1.85} aria-hidden="true" />
                 <p className="auth-alert-body">{forgotError}</p>
+                {forgotCode === 'account_not_found' && (
+                  <button type="button" className="auth-inline-link" onClick={() => {
+                    setEmail(forgotEmail.trim());
+                    onChangeMode('register');
+                  }}>Create account</button>
+                )}
+                {forgotCode === 'verification_required' && (
+                  <button type="button" className="auth-inline-link" onClick={() => {
+                    setVerifyFlow('register');
+                    setRegistrationId('');
+                    setOtpCode('');
+                    setOtpError(null);
+                    setPendingEmail(forgotEmail.trim());
+                    setRecoveryEmail(forgotEmail.trim());
+                    onChangeMode('verify');
+                  }}>Verify email</button>
+                )}
               </div>
             )}
 
@@ -1661,6 +1684,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 type="email"
                 autoComplete="email"
                 required
+                disabled={forgotSubmitting}
                 value={forgotEmail}
                 onChange={(e) => {
                   setForgotEmail(e.target.value);

@@ -205,13 +205,15 @@ export class AccountApiError extends Error {
   status: number;
   detail: string;
   retryAfter?: number;
+  code?: string;
 
-  constructor(status: number, detail: string, retryAfter?: number) {
+  constructor(status: number, detail: string, retryAfter?: number, code?: string) {
     super(detail);
     this.name = 'AccountApiError';
     this.status = status;
     this.detail = detail;
     this.retryAfter = retryAfter;
+    this.code = code;
   }
 }
 
@@ -564,14 +566,16 @@ function sanitizeServerMessage(raw: string, status: number): string {
   return cleaned;
 }
 
-async function readApiErrorMessage(res: Response): Promise<string> {
+async function readApiErrorMessage(res: Response) {
+  let code: string | undefined;
   let raw = '';
   try {
     const body = (await res.json()) as { detail?: unknown; message?: unknown; error?: unknown };
     if (typeof body?.detail === 'string') {
       raw = body.detail;
     } else if (body?.detail && typeof body.detail === 'object' && !Array.isArray(body.detail)) {
-      const obj = body.detail as { message?: unknown };
+      const obj = body.detail as { message?: unknown; code?: unknown };
+      if (typeof obj.code === "string") code = obj.code;
       if (typeof obj.message === 'string') raw = obj.message;
     } else if (typeof body?.message === 'string') {
       raw = body.message;
@@ -586,7 +590,7 @@ async function readApiErrorMessage(res: Response): Promise<string> {
   } catch {
     // Fall back to sanitized status messaging.
   }
-  return sanitizeServerMessage(raw, res.status);
+  return { detail: sanitizeServerMessage(raw, res.status), code };
 }
 
 async function authRequest<T>(
@@ -622,13 +626,14 @@ async function authRequest<T>(
     ) {
       notifySessionExpired(token);
     }
-    const detail = await readApiErrorMessage(response);
+    const { detail, code } = await readApiErrorMessage(response);
     const retryHeader = response.headers.get('Retry-After');
     const retryParsed = retryHeader ? Number.parseInt(retryHeader, 10) : NaN;
     throw new AccountApiError(
       response.status,
       detail,
       Number.isFinite(retryParsed) && retryParsed > 0 ? retryParsed : undefined,
+      code,
     );
   }
 
