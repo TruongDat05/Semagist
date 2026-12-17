@@ -1,5 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 96" fill="#f5f5f4" color="#f5f5f4" role="img" aria-label="Semagist"><svg x="0" y="0" width="96" height="96" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-<path d="M18 9V7l-5-5H5a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-1M13 2v4a1 1 0 0 0 1 1h4M7 8h4M7 19h5" />
-<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M7 11h13l3 3-3 3H7a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Zm1.3 2.2a.8.8 0 0 0 0 1.6h6.4a.8.8 0 0 0 0-1.6H8.3Zm8.92-1.26a.75.75 0 0 0 0 1.06l1 1-1 1a.75.75 0 0 0 1.06 1.06l1.53-1.53a.75.75 0 0 0 0-1.06l-1.53-1.53a.75.75 0 0 0-1.06 0Z" />
-</svg>
-<text x="120" y="72" font-family="Inter, Arial, sans-serif" font-size="76" font-weight="650" letter-spacing="-4">Semagist</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 96" fill="#F1F5FA" color="#F1F5FA" role="img" aria-label="Semagist"><svg x="0" y="0" width="96" height="96" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sg-fold-top-dark" gradientUnits="userSpaceOnUse" x1="53" y1="10" x2="8" y2="44">
+      <stop offset="0%" stop-color="#78A9FF" />
+      <stop offset="55%" stop-color="#568AF5" />
+      <stop offset="100%" stop-color="#4274EB" />
+    </linearGradient>
+    <linearGradient id="sg-fold-bot-dark" gradientUnits="userSpaceOnUse" x1="56" y1="20" x2="12" y2="56">
+      <stop offset="0%" stop-color="#5CE0CA" />
+      <stop offset="52%" stop-color="#2AC9B3" />
+      <stop offset="100%" stop-color="#16B1A2" />
+    </linearGradient>
+  </defs>
+  <path fill="url(#sg-fold-top-dark)" d="M 37.5 4.1 Q 39.6 2.8 41.3 3.7 L 52.6 10.1 Q 53.4 10.6 52.2 11.2 L 14.4 31.1 Q 13.6 31.6 14.2 32.0 L 25.0 39.0 Q 25.9 39.6 25.2 40.2 L 17.8 45.7 Q 17.1 46.2 16.2 45.6 L 10.2 41.5 C 3.5 33.5 3.0 25.9 12.5 19.4 Z" />
+  <path fill="url(#sg-fold-bot-dark)" d="M 26.5 59.9 Q 24.4 61.2 22.7 60.3 L 11.4 53.9 Q 10.6 53.4 11.8 52.8 L 49.6 32.9 Q 50.4 32.4 49.8 32.0 L 39.0 25.0 Q 38.1 24.4 38.8 23.8 L 46.2 18.3 Q 46.9 17.8 47.8 18.4 L 53.8 22.5 C 60.5 30.5 61.0 38.1 51.5 44.6 Z" />
+</svg><text x="116" y="71" font-family="Inter, Geist, Arial, sans-serif" font-size="72" font-weight="650" letter-spacing="-2.8" fill="#F1F5FA">Semagist</text></svg>
