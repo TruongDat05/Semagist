@@ -22,9 +22,14 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
-https://github.com/user-attachments/assets/412d0aa2-0eee-487f-b7f1-4b1b1b20ba65
-
 <p align="center">
+  <a href="https://raw.githubusercontent.com/TruongDat05/Semagist/main/docs/media/Semagist-research-tour-v3.mp4">
+    <picture>
+      <source srcset="docs/media/research-tour.avif" type="image/avif">
+      <img src="docs/media/research-tour.webp" width="100%" alt="A Semagist research session, from finding a paper to saving an annotated equation">
+    </picture>
+  </a>
+  <br>
   <a href="https://raw.githubusercontent.com/TruongDat05/Semagist/main/docs/media/Semagist-research-tour-v3.mp4"><strong>Open the full-resolution tour ↗</strong></a> &nbsp; · &nbsp; 51 seconds · 1080p · 60 FPS
 </p>
 
