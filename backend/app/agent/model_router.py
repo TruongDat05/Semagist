@@ -31,7 +31,7 @@ class AttemptRecord(BaseModel):
 
 
 def _billing_attempt_id(error):
-    """wait_for wraps cancellation; retain the physical attempt across its cause chain."""
+    """Timeouts wrap cancellation; retain the physical attempt across its cause chain."""
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
@@ -42,7 +42,7 @@ def _billing_attempt_id(error):
 
 
 def _is_admission_denied(error):
-    """Propagate pre-call/no-network admission_denied across wait_for cause chains."""
+    """Propagate pre-call/no-network admission_denied across timeout cause chains."""
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
@@ -327,7 +327,9 @@ async def generate_bounded(router, gateway, messages, tools, deadline, on_chunk=
     }
     try:
         call_kwargs = _filter_supported_kwargs(gateway.generate_step, optional_kwargs)
-        result = await asyncio.wait_for(gateway.generate_step(model=model, messages=messages, tools=tools, **call_kwargs), timeout)
+        # Direct awaiting preserves cancellation metadata on Python 3.11 as well.
+        async with asyncio.timeout(timeout):
+            result = await gateway.generate_step(model=model, messages=messages, tools=tools, **call_kwargs)
     except asyncio.CancelledError as cancelled:
         elapsed = time.monotonic() - started
         denied = _is_admission_denied(cancelled)
@@ -614,10 +616,9 @@ async def stream_bounded(router, client, messages, deadline, on_delta=None, outp
         }
         try:
             call_kwargs = _filter_supported_kwargs(client.stream_markdown, optional_kwargs)
-            result = await asyncio.wait_for(
-                client.stream_markdown(model=model, messages=messages, **call_kwargs),
-                timeout,
-            )
+            # Keep provider cancellation metadata on the caller's exception.
+            async with asyncio.timeout(timeout):
+                result = await client.stream_markdown(model=model, messages=messages, **call_kwargs)
             break
         except asyncio.CancelledError as cancelled:
             elapsed = time.monotonic() - started

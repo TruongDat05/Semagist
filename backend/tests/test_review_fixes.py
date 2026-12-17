@@ -392,6 +392,72 @@ async def test_post_entry_http_cancellation_remains_uncertain(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('use_stream', [False, True])
+async def test_llm_post_entry_cancellation_preserves_billing_and_uncertain_usage(monkeypatch, use_stream):
+    from backend.app.telemetry.usage import record_router_attempts
+
+    _setup_billing()
+    credits.grant_credits('user', 5000, 'topup', 'grant-llm-post')
+    http_entered = asyncio.Event()
+
+    class HangingStream:
+        async def __aenter__(self):
+            http_entered.set()
+            await asyncio.Event().wait()
+
+        async def __aexit__(self, *args): pass
+
+    class HangingHttpClient:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+
+        async def post(self, url, **kwargs):
+            http_entered.set()
+            await asyncio.Event().wait()
+
+        def stream(self, *args, **kwargs):
+            return HangingStream()
+
+    monkeypatch.setattr(provider.httpx, 'AsyncClient', lambda **kw: HangingHttpClient())
+    gateway = provider.LLMClient(api_url='https://provider.test', api_key='k', mock=False)
+    gateway.owner_id, gateway.request_id = 'user', 'req-llm-post'
+    router = ModelRouter()
+    messages = [{'role': 'user', 'content': 'Explain attention.'}]
+    stage = 'stream' if use_stream else 'draft0'
+    coro = (
+        stream_bounded(router, gateway, messages, time.monotonic() + 10, stage=stage, output_token_cap=256)
+        if use_stream else
+        generate_bounded(router, gateway, messages, None, time.monotonic() + 10, stage=stage, output_token_cap=256)
+    )
+    task = asyncio.create_task(coro)
+    await asyncio.wait_for(http_entered.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    attempt = router.attempts[-1]
+    assert attempt.admission_denied is False
+    assert attempt.error_type == 'cancelled'
+    assert attempt.input_tokens > 0 and attempt.output_tokens == 256
+    assert attempt.usage_estimated is True and router.usage_estimated is True
+    hold = get_connection().execute('SELECT * FROM credit_holds').fetchone()
+    assert hold['status'] == 'uncertain'
+    assert attempt.billing_attempt_id == hold['hold_id']
+    assert credits.wallet_summary('user')['held_credits'] > 0
+    usage = get_connection().execute('SELECT * FROM usage_ledger').fetchall()
+    assert len(usage) == 1
+    assert usage[0]['billing_attempt_id'] == hold['hold_id']
+    assert usage[0]['input_tokens'] >= attempt.input_tokens
+    assert usage[0]['output_tokens'] == attempt.output_tokens
+    assert usage[0]['usage_is_estimated'] == 1
+
+    # The adapter already recorded the physical attempt; router persistence must skip it.
+    for _ in range(2):
+        record_router_attempts('user', None, 'req-llm-post', stage, router.attempts)
+    assert get_connection().execute('SELECT COUNT(*) FROM usage_ledger').fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
 async def test_retrieve_evicted_empty_chunks_returns_409_without_consuming_semantic_quota(monkeypatch):
     from httpx import ASGITransport, AsyncClient
     from backend.app.core.limits import get_remaining_quotas
@@ -492,7 +558,7 @@ async def test_llm_pre_call_cancel_and_timeout_record_zero_usage_and_chat_tokens
     assert credits.wallet_summary('user')['held_credits'] == 0
     assert get_connection().execute("SELECT COUNT(*) FROM credit_holds WHERE status IN ('reserved','dispatched','uncertain')").fetchone()[0] == 0
 
-    # 2) Deadline TimeoutError (asyncio.wait_for) while mark_dispatched is blocked before HTTP
+    # 2) Deadline TimeoutError while mark_dispatched is blocked before HTTP
     entered.clear()
     proceed.clear()
     gateway.request_id = 'req2'
