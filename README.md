@@ -1,25 +1,54 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="branding/semagist-lockup-dark.svg">
-    <img src="branding/semagist-lockup.svg" alt="Semagist" width="300">
-  </picture>
+  <a href="https://semagist.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="branding/semagist-lockup-dark.svg">
+      <img src="branding/semagist-lockup.svg" alt="Semagist" width="320">
+    </picture>
+  </a>
 </p>
 
-# Semagist
+<h1 align="center">Read the paper. Check the evidence.</h1>
 
-**Read scientific papers with evidence in view.**
+<p align="center">
+  Search scientific papers, ask about a figure or equation, and follow each citation back to the text.<br>
+  Keep the passages that matter in your research notebook.
+</p>
 
-Semagist brings paper discovery, reading, notes, and source-linked research answers into one workspace. It includes a web app, a FastAPI backend, and an optional Chrome extension for arXiv HTML papers.
+<p align="center">
+  <a href="https://semagist.com"><strong>Open Semagist ↗</strong></a> &nbsp; · &nbsp;
+  <a href="https://huggingface.co/datasets/TruongDat05/ArxivResearchBench"><img src="branding/hugging-face.svg" width="23" alt="Hugging Face"> <strong>ArxivResearchBench</strong></a> &nbsp; · &nbsp;
+  <a href="#architecture">Architecture</a> &nbsp; · &nbsp;
+  <a href="#benchmark-results">Results</a> &nbsp; · &nbsp;
+  <a href="LICENSE">MIT License</a>
+</p>
 
-[Get started](docs/setup.md) · [How it works](docs/architecture.md) · [Usage](docs/usage.md) · [Evaluation](evaluation/README.md) · [Dataset ↗](https://huggingface.co/datasets/TruongDat05/ArxivResearchBench)
+<p align="center">
+  <a href="docs/media/Semagist-research-tour-v3.mp4"><img src="docs/media/research-tour.gif" width="100%" alt="A Semagist research session, from finding a paper to saving an annotated equation"></a>
+  <br>
+  <a href="https://raw.githubusercontent.com/TruongDat05/Semagist/main/docs/media/Semagist-research-tour-v3.mp4"><strong>▶ Watch the full tour</strong></a> &nbsp; · &nbsp; 51 seconds · 1080p
+</p>
 
-## Research with the source at hand
+## Follow one question through Semagist
 
-- **Discover and compare papers.** Find relevant work and synthesize evidence across papers.
-- **Read text, equations, tables, and figures.** Select evidence for detailed scientific questions.
-- **Choose Normal or Deep Research.** Match the reading and search workflow to the question.
-- **Inspect cited evidence.** Follow source links from an answer back to supporting passages.
-- **Keep notes beside the paper.** Save reading notes, highlights, and annotations in the workspace.
+> Why do the authors divide attention scores by the square root of the key dimension?
+
+| In the tour | Try it yourself |
+| --- | --- |
+| **Find the paper** | Search for self-attention and open *Attention Is All You Need*. Check which edition you are reading. |
+| **Ask in context** | Select the equation or attach a figure. Ask a focused question in Normal mode, or use Deep Research to compare explanations across papers. |
+| **Check the answer** | Follow a citation to its supporting passage. Look for the authors’ reasoning about dot products and the softmax function. |
+| **Keep the evidence** | Highlight the passage, save the equation and add your own explanation to the notebook. |
+
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/architecture-dark.png">
+  <img src="docs/media/architecture.png" width="100%" alt="The web reader and Chrome extension share a FastAPI backend. The agent retrieves permitted evidence, calls model adapters and checks citations against source passages.">
+</picture>
+
+Both clients use the same research agent. When you ask about a table, the agent can retrieve the relevant rows alongside the surrounding text. It checks citation targets against those passages so you can inspect the evidence yourself.
+
+[Architecture guide](docs/architecture.md) · [Research agent](backend/app/agent/) · [Retrieval](backend/app/retrieval/) · [Access rules](backend/app/policy/)
 
 ## Benchmark results
 
@@ -37,6 +66,9 @@ The recorded **Semagist v1.0 research configuration** reaches **91.70% quality**
 
 Quality is a normalized rubric score, not exact-match accuracy. The v1.0 results average two blinded graders' quality and pass indicators; hallucination flags use their union. Across all 400 questions, the run records **6 any / 5 major hallucination flags**, **42 partial responses**, **28.38 s** mean latency, and **$0.006165** recorded mean online pipeline cost per question, excluding evaluation charges and indexing. Missing usage may make costs lower bounds.
 
+<details>
+<summary>Literature Discovery results and statistical limitations</summary>
+
 ### Literature Discovery
 
 ![Literature Discovery test ablation on 98 questions: quality and pass rate, alongside any and major hallucination flag counts.](evaluation/figures/discovery_ablation.svg)
@@ -47,35 +79,16 @@ The overall test gain over v1.0-base is **+2.36 percentage points** (reported pa
 
 **[Full results and downloads](evaluation/README.md)** · [Methodology and limitations](evaluation/METHODOLOGY.md) · [Leaderboard CSV](evaluation/results/leaderboard.csv) · [Paper figures and captions](evaluation/figures/README.md)
 
-## How it works
+</details>
 
-```mermaid
-flowchart LR
-  A[Paper ingestion] --> B[Chunking and indexes]
-  Q[Research question] --> P[Plan and decomposition]
-  B --> R[Hybrid retrieval and reranking]
-  P --> R
-  R --> E[Evidence selection]
-  E --> G[Reasoning and streaming]
-  G --> V[Citation binding and verification]
-  V --> U[Web workspace or extension]
-```
+## Dataset
 
-The workflow combines lexical and dense retrieval, fusion, reranking, evidence selection, and bounded answer correction. The provider client accepts configurable chat, vision, embedding, and reranking identifiers. Local mock mode supports offline development and tests. Source links make claims inspectable; important conclusions still need to be checked against the papers.
+<a href="https://huggingface.co/datasets/TruongDat05/ArxivResearchBench"><img src="branding/hugging-face.svg" alt="Hugging Face" width="50" align="left"></a>
 
-## Start locally
+**[ArxivResearchBench on Hugging Face ↗](https://huggingface.co/datasets/TruongDat05/ArxivResearchBench)**<br>
+Explore questions that start with supplied papers and questions that require finding relevant literature.
 
-Use **Python 3.11+** and **Node.js 22+**. From the repository root:
-
-```bash
-python -m pip install -e '.[dev]'
-npm --prefix web ci
-npm --prefix extension ci
-cp .env.example .env
-python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
-```
-
-In another terminal, run `npm --prefix web run dev`. See [local setup and configuration](docs/setup.md) for provider settings, extension builds, and offline checks.
+<br clear="left">
 
 ## Explore the project
 
@@ -88,4 +101,6 @@ In another terminal, run `npm --prefix web run dev`. See [local setup and config
 | [`evaluation/`](evaluation/) | Published result artifacts, paired scores, and paper figures |
 | [`docs/`](docs/README.md) | Setup, architecture, and usage documentation |
 
-Semagist is in public release preparation. The current source still contains legacy billing and administration paths that require review before deployment or publication.
+## License
+
+Semagist source code is available under the [MIT License](LICENSE). Third-party assets retain their own terms, including the [Hugging Face logo](https://huggingface.co/brand). See the dataset card for dataset terms.

@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Semagist research architecture</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@600&amp;family=Inter:wght@400;600&amp;family=Playfair+Display:wght@600&amp;display=swap"><style>body{margin:0;background:#faf8f5;color:#1b1917;font-family:Inter,sans-serif}main{max-width:960px;margin:auto}.scroll{overflow-x:auto}svg{display:block;min-width:960px;width:100%}text{fill:#1b1917;font:600 17px Inter,sans-serif}.sub{font:400 13px Inter,sans-serif;fill:#4a453f}.tag{font:600 11px "Geist Mono",monospace;letter-spacing:1px;fill:#4a453f}.heading{font:600 28px "Playfair Display",serif}h1{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}</style></head><body><main><h1>Semagist research architecture</h1><div class="scroll">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" role="img" aria-labelledby="architecture-title architecture-desc"><title id="architecture-title">Semagist research architecture</title><desc id="architecture-desc">The web reader and Chrome extension share a FastAPI service that connects paper access, research planning and citation verification with storage and model adapters.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8Z" fill="#4a453f"/></marker></defs>
+<rect width="960" height="600" fill="#faf8f5"/>
+<text class="heading" x="40" y="48">Research architecture</text><text x="920" y="44" class="tag" text-anchor="end">SEMAGIST  /  SYSTEM OVERVIEW</text>
+<line x1="260" x2="260" y1="148" y2="192" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<line x1="716" x2="716" y1="148" y2="192" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<line x1="184" x2="184" y1="268" y2="316" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)"/>
+<line x1="480" x2="480" y1="268" y2="316" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)"/>
+<line x1="184" x2="184" y1="396" y2="448" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<line x1="436" x2="436" y1="396" y2="448" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<line x1="524" x2="524" y1="396" y2="448" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)" stroke-dasharray="5 4"/>
+<line x1="776" x2="776" y1="396" y2="448" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)" stroke-dasharray="5 4"/>
+<rect x="40" y="72" width="440" height="76" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.5"/>
+<text x="260" y="107" text-anchor="middle">Web workspace</text><text class="sub" x="260" y="130" text-anchor="middle">Search, reader and notebooks</text>
+<rect x="508" y="72" width="412" height="76" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.5"/>
+<text x="714" y="107" text-anchor="middle">Chrome extension</text><text class="sub" x="714" y="130" text-anchor="middle">arXiv selection and side panel</text>
+<rect x="40" y="192" width="880" height="76" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.5"/>
+<text x="480" y="227" text-anchor="middle">FastAPI service</text><text class="sub" x="480" y="250" text-anchor="middle">Session checks, research requests and streamed updates</text>
+<rect x="40" y="316" width="272" height="80" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.5"/>
+<text x="176" y="353" text-anchor="middle">Paper access</text><text class="sub" x="176" y="376" text-anchor="middle">Edition checks and ingestion</text>
+<rect x="344" y="316" width="272" height="80" rx="6" fill="#eaf1ff" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="480" y="353" text-anchor="middle" style="fill:#1d4ed8">Research agent</text><text class="sub" x="480" y="376" text-anchor="middle">Planning and hybrid retrieval</text>
+<rect x="648" y="316" width="272" height="80" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.5"/>
+<text x="784" y="353" text-anchor="middle">Answer verification</text><text class="sub" x="784" y="376" text-anchor="middle">Citation binding and correction</text>
+<line x1="312" x2="344" y1="356" y2="356" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)"/>
+<line x1="616" x2="648" y1="356" y2="356" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)"/>
+<rect x="40" y="448" width="428" height="80" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.5"/>
+<text x="254" y="485" text-anchor="middle">SQLite and caches</text><text class="sub" x="254" y="508" text-anchor="middle">Paper chunks, vectors, notes and run state</text>
+<rect x="492" y="448" width="428" height="80" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.5"/>
+<text x="706" y="485" text-anchor="middle">Model adapters</text><text class="sub" x="706" y="508" text-anchor="middle">Embeddings, reranking, vision and generation</text>
+<path d="M40 548H920" stroke="#cfc7ba"/>
+<line x1="40" x2="76" y1="572" y2="572" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="88" y="577" class="sub">Request or processing step</text>
+<line x1="352" x2="388" y1="572" y2="572" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<text x="400" y="577" class="sub">Two-way exchange</text>
+<line x1="608" x2="644" y1="572" y2="572" stroke="#4a453f" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)" stroke-dasharray="5 4"/>
+<text x="656" y="577" class="sub">Configured model calls</text>
+</svg></div></main></body></html>
