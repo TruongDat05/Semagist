@@ -97,6 +97,13 @@ def _csv_env(name: str, default: str = "") -> List[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("true", "1", "yes", "on")
+
+
 def _default_cors_origins() -> List[str]:
     return _csv_env("CORS_ALLOWED_ORIGINS")
 
@@ -286,12 +293,40 @@ class RetrievalConfig(BaseModel):
     embedding_model: str = Field(default_factory=lambda: os.getenv("EMBEDDING_MODEL", "").strip())
     reranker_model: str = Field(default_factory=lambda: os.getenv("RERANKER_MODEL", "").strip())
     max_passage_tokens: int = 400
+    enable_discovery_early_fulltext: bool = Field(
+        default_factory=lambda: _bool_env("SEMAGIST_ENABLE_DISCOVERY_EARLY_FULLTEXT", True)
+    )
+    enable_pdf_fulltext_fallback: bool = Field(
+        default_factory=lambda: _bool_env("SEMAGIST_ENABLE_PDF_FULLTEXT_FALLBACK", True)
+    )
+    discovery_fulltext_max_papers: int = Field(default=2, ge=0, le=3)
+    discovery_fulltext_timeout_seconds: float = Field(default=12.0, gt=0, le=30.0)
+    pdf_cache_dir: str = Field(
+        default_factory=lambda: os.getenv("SEMAGIST_PDF_CACHE_DIR", "").strip() or str(REPO_ROOT / "data" / "pdf_cache")
+    )
+    enable_evidence_focus: bool = Field(
+        default_factory=lambda: _bool_env("SEMAGIST_ENABLE_EVIDENCE_FOCUS", True)
+    )
+    enable_layout_tables: bool = Field(
+        default_factory=lambda: _bool_env("SEMAGIST_ENABLE_LAYOUT_TABLES", True)
+    )
+    layout_table_timeout_seconds: float = Field(default=12.0, gt=0, le=30.0)
 
 
 class ModelsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     generator: str = Field(default_factory=lambda: os.getenv("CHAT_MODEL", "").strip())
+    deep_generator: str = Field(default_factory=lambda: os.getenv("DEEP_CHAT_MODEL", "").strip())
     vision: str = Field(default_factory=lambda: os.getenv("VISION_MODEL", "vision-model").strip())
+    decision: str = Field(default_factory=lambda: os.getenv("DECISION_MODEL", "").strip())
+
+    def generator_for(self, deep_research: bool = False) -> str:
+        if deep_research and self.deep_generator:
+            return self.deep_generator
+        return self.generator
+
+    def allowed_chat_models(self) -> set[str]:
+        return {m for m in (self.generator, self.deep_generator) if m}
 
 
 class AnsweringConfig(BaseModel):
@@ -320,6 +355,12 @@ class AnsweringConfig(BaseModel):
     final_audit_reserve_seconds: float = Field(default=30, gt=0)
     minimum_correction_seconds: float = Field(default=30, gt=0)
     recovery_retrieval_reserve_seconds: float = Field(default=10, gt=0)
+    enable_normal_fulltext_budget: bool = Field(
+        default_factory=lambda: _bool_env("SEMAGIST_ENABLE_NORMAL_FULLTEXT_BUDGET", True)
+    )
+    normal_fulltext_context_bytes: int = Field(default=36000, ge=12000, le=100000)
+    normal_fulltext_max_parents: int = Field(default=16, ge=8, le=64)
+    normal_fulltext_max_spans: int = Field(default=24, ge=12, le=128)
     # Evaluation only; never accepted from an HTTP request.
     adaptive_queries: bool = True
     always_recover: bool = False
@@ -393,7 +434,13 @@ class Settings(BaseModel):
 
     # Provider connections
     api_url: str = Field(default_factory=lambda: os.getenv("API_URL", "").strip())
-    api_key: str = Field(default_factory=lambda: os.getenv("API_KEY", "").strip())
+    api_key: str = Field(default_factory=lambda: os.getenv("API_KEY", "").strip(), repr=False)
+    vision_api_url: str = Field(default_factory=lambda: os.getenv("VISION_API_URL", "").strip())
+    vision_api_key: str = Field(default_factory=lambda: os.getenv("VISION_API_KEY", "").strip(), repr=False)
+    decision_api_url: str = Field(default_factory=lambda: os.getenv("DECISION_API_URL", "").strip())
+    decision_api_key: str = Field(default_factory=lambda: os.getenv("DECISION_API_KEY", "").strip(), repr=False)
+    retrieval_api_url: str = Field(default_factory=lambda: os.getenv("RETRIEVAL_API_URL", "").strip())
+    retrieval_api_key: str = Field(default_factory=lambda: os.getenv("RETRIEVAL_API_KEY", "").strip(), repr=False)
     mock_providers: bool = Field(default_factory=lambda: os.getenv("MOCK_PROVIDERS", "false").lower() in ("true", "1", "yes"))
 
     auth_required: bool = Field(default_factory=lambda: os.getenv('AUTH_REQUIRED', 'true').lower() not in ('false', '0', 'no'))
@@ -523,15 +570,27 @@ def _default_settings() -> Settings:
     yaml_data = load_yaml_config(REPO_ROOT / "configs" / "product_mvp.yaml")
     if os.getenv('APP_ENVIRONMENT'):
         yaml_data.setdefault('app', {})['environment'] = os.environ['APP_ENVIRONMENT'].strip().lower()
-    if os.getenv("CHAT_MODEL"):
+    if os.getenv("CHAT_MODEL", "").strip():
         yaml_data.setdefault("models", {})["generator"] = os.environ["CHAT_MODEL"].strip()
+        # Legacy single-model deployments use their explicitly configured model for both modes.
+        yaml_data["models"]["deep_generator"] = ""
+    if "DEEP_CHAT_MODEL" in os.environ:
+        yaml_data.setdefault("models", {})["deep_generator"] = os.environ["DEEP_CHAT_MODEL"].strip()
     if 'VISION_MODEL' in os.environ:
         yaml_data.setdefault('models', {})['vision'] = os.environ['VISION_MODEL'].strip()
+    if "DECISION_MODEL" in os.environ:
+        yaml_data.setdefault("models", {})["decision"] = os.environ["DECISION_MODEL"].strip()
     retrieval = yaml_data.setdefault("retrieval", {})
     if os.getenv("EMBEDDING_MODEL"):
         retrieval["embedding_model"] = os.environ["EMBEDDING_MODEL"].strip()
     if os.getenv("RERANKER_MODEL"):
         retrieval["reranker_model"] = os.environ["RERANKER_MODEL"].strip()
+    for key in ("enable_discovery_early_fulltext", "enable_pdf_fulltext_fallback",
+                "enable_layout_tables", "enable_evidence_focus", "enable_normal_fulltext_budget"):
+        env_name = "SEMAGIST_" + key.upper()
+        if os.getenv(env_name, "").strip():
+            section = "answering" if key == "enable_normal_fulltext_budget" else "retrieval"
+            yaml_data.setdefault(section, {})[key] = os.environ[env_name].strip()
     quotas = yaml_data.setdefault("quotas", {})
     for key in QuotasConfig.model_fields:
         if key.upper() in os.environ:

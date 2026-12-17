@@ -8,9 +8,9 @@ from decimal import Decimal
 VERSION = 'reference-supplied-2026-12-04-v1'
 # model, cached input, input, output, verified wire aliases
 REFERENCE_RATES = (
-    ('chat-model-alt', '0.003', '0.28', '1.20', ('chat_model/chat_model-v4.1-flash',)),
+    ('chat-model-alt', '0.003', '0.28', '1.20', ('example/chat-alt',)),
     ('chat-model', '0.05', '0.45', '3.20', ('chat-model',)),
-    ('vision-model', '0.05', '0.14', '0.40', ('google/vision_model-4-26b-a4b-it',)),
+    ('vision-model', '0.05', '0.14', '0.40', ('example/vision',)),
     ('embedding-model', None, '0.022', '0', ('embedding-model',)),
     ('reranker-model', None, '0.022', '0', ('reranker-model', 'reranker-model')),
 )

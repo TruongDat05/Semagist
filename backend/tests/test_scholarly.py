@@ -73,7 +73,7 @@ def test_official_search_html_extracts_only_absolute_arxiv_records_and_paper_tex
 
 
 @pytest.mark.asyncio
-async def test_discovery_uses_official_html_when_export_api_fails(monkeypatch):
+async def test_discovery_avoids_website_when_export_api_fails(monkeypatch):
     calls = []
     async def fetch(url, params=None, **kw):
         calls.append((url, params))
@@ -83,9 +83,8 @@ async def test_discovery_uses_official_html_when_export_api_fails(monkeypatch):
     monkeypatch.setattr('backend.app.catalog.fetch_document', fetch)
     _SCHOLARLY_CACHE.clear()
     papers = await search_external_scholarly('FlashAttention parallelism', force_mock=False)
-    assert len(papers) == 1 and papers[0].paper_id == 'arxiv:2307.08691'
-    assert calls[-1][0] == 'https://arxiv.org/search/'
-    assert calls[-1][1]['searchtype'] == 'all'
+    assert not papers
+    assert [url for url, _ in calls] == ["https://export.arxiv.org/api/query"]
 
 
 @pytest.mark.asyncio
@@ -96,8 +95,8 @@ async def test_exact_arxiv_lookup_checks_official_id_before_returning_evidence(m
 
     async def official_document(url, params=None, ttl=None):
         discovery.append((url, params))
-        if url.endswith('/search/'):
-            return SimpleNamespace(body=SAMPLE_ARXIV_SEARCH)
+        if url.endswith('/api/query'):
+            return SimpleNamespace(body=SAMPLE_ARXIV_ATOM.replace('Reformer: The Efficient Transformer','FlashAttention-2').replace('2001.04451v1','2307.08691'))
         return SimpleNamespace(body='''
             <meta name="citation_arxiv_id" content="2307.08691v2">
             <meta name="citation_title" content="FlashAttention-2">
@@ -121,9 +120,9 @@ async def test_exact_arxiv_lookup_checks_official_id_before_returning_evidence(m
     assert await lookup_scholarly_paper('FlashAttention-3') is None
     assert [url for url, _ in discovery] == [
         'https://arxiv.org/abs/2307.08691v2', 'https://arxiv.org/abs/2205.14135',
-        'https://arxiv.org/search/', 'https://arxiv.org/search/',
+        'https://export.arxiv.org/api/query', 'https://export.arxiv.org/api/query',
     ]
-    assert discovery[2][1]['searchtype'] == 'title'
+    assert discovery[2][1]['search_query'] == 'ti:"FlashAttention-2"'
 
 
 def test_scholarly_paper_to_evidence_item():
@@ -250,6 +249,10 @@ async def test_resolve_primary_paper_disambiguates_via_openalex(monkeypatch):
     from backend.app.retrieval.scholarly import resolve_primary_paper, _OPENALEX_CACHE
 
     _OPENALEX_CACHE.clear()
+    monkeypatch.setenv("SEMAGIST_OPENALEX", "true")
+    monkeypatch.setenv("SEMAGIST_OPENALEX_ABSTRACT_AI", "true")
+    monkeypatch.setenv("OPENALEX_API_KEY", "test")
+    monkeypatch.setenv("OPENALEX_DAILY_REQUESTS", "1")
     monkeypatch.setenv("MOCK_PROVIDERS", "false")
     get_settings.cache_clear()
 

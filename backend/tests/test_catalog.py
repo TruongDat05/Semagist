@@ -401,22 +401,74 @@ async def test_catalog_recovers_retryable_metadata_failure_and_honors_retry_afte
 
 
 @pytest.mark.asyncio
-async def test_discovery_uses_verified_official_html_search_during_atom_outage(monkeypatch):
-    calls=[]
-    async def fetch(url,params=None,ttl=900):
-        calls.append((url,params))
-        if 'export.arxiv.org/api/query' in url: raise HTTPException(503,'Atom outage')
-        if '/search/advanced' in url:
-            if not (params['date-from_date'] <= '2024-10-10' < params['date-to_date']):
-                return Document('<h1>Sorry, your query returned no results</h1>',time.time(),'live')
-            return Document('<h1>Showing 1–2 of 2 results</h1><ol><li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.12345">arXiv</a></p></li><li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.54321">arXiv</a></p></li></ol>',time.time(),'live')
-        pid=url.rsplit('/',1)[-1].removesuffix('v2')
-        category='cs.LG' if pid=='2410.12345' else 'cs.RO'
-        return Document(f'<meta name="citation_arxiv_id" content="{pid}"><meta name="citation_title" content="Verified title"><meta name="citation_date" content="2024/10/10"><meta name="citation_author" content="A"><div class="submission-history">[v1] Thu, 10 Oct 2024 15:00:00 UTC [v2] Fri, 11 Oct 2024 16:00:00 UTC</div><div class="subjects">Subject ({category})</div><blockquote class="abstract">Abstract: Verified source.</blockquote><a href="https://arxiv.org/html/{pid}v2">HTML</a>',time.time(),'live')
-    monkeypatch.setattr(catalog,'fetch_document',fetch)
-    page=await catalog.discover('verified',['cs.LG'],'newest',date(2024,1,1),date(2024,12,31),None,12)
-    assert [p.id for p in page.papers]==['2410.12345v2']
-    assert page.papers[0].html_url=='https://arxiv.org/html/2410.12345v2'
-    assert any('HTML search' in warning for warning in page.warnings)
-    search=next(params for url,params in calls if '/search/advanced' in url)
-    assert search['date-from_date']=='2024-12-31' and search['terms-0-term']=='verified'
+async def test_atom_outage_never_scrapes_website(monkeypatch):
+    async def fetch(url, params=None, ttl=900):
+        assert url == "https://export.arxiv.org/api/query"
+        raise HTTPException(503, "Atom outage")
+    monkeypatch.setattr(catalog, "fetch_document", fetch)
+    with pytest.raises(HTTPException) as failure:
+        await catalog.discover("verified", ["cs.LG"], "newest", date(2024,1,1), date(2024,12,31), None, 12)
+    assert failure.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_distinguishes_unavailable_html_from_temporary_failure_and_rechecks(monkeypatch):
+    # Paper 1: verified HTML; Paper 2: authoritative no-HTML; Paper 3: temporary 503 then recovers on recheck.
+    fail_third = {"active": True}
+
+    async def fetch(url, params=None, ttl=900):
+        if "api/query" in url:
+            body = feed(
+                [
+                    ("2502.10001v1", "cs.AI", "2025-02-01T10:00:00Z"),
+                    ("2502.10002v1", "cs.AI", "2025-02-01T09:00:00Z"),
+                    ("2502.10003v1", "cs.AI", "2025-02-01T08:00:00Z"),
+                ],
+                total=3,
+            )
+            return Document(body, time.time(), "live")
+        if "/list/" in url:
+            raise HTTPException(503, "listing skipped")
+        if "2502.10001v1" in url:
+            return Document(
+                '<meta name="citation_arxiv_id" content="2502.10001"><a href="/html/2502.10001v1">HTML</a>',
+                time.time(),
+                "live",
+            )
+        if "2502.10002v1" in url:
+            return Document(
+                '<meta name="citation_arxiv_id" content="2502.10002">',
+                time.time(),
+                "live",
+            )
+        if "2502.10003v1" in url:
+            if fail_third["active"]:
+                raise HTTPException(503, "temporary arXiv hiccup")
+            return Document(
+                '<meta name="citation_arxiv_id" content="2502.10003"><a href="/html/2502.10003v1">HTML</a>',
+                time.time(),
+                "live",
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(catalog, "fetch_document", fetch)
+    page = await catalog.discover("reliability", ["cs.AI"], "relevance", None, None, None, 12)
+    assert [p.id for p in page.papers] == ["2502.10001v1"]
+    assert page.html_checks.verified_count == 1
+    assert page.html_checks.unavailable_count == 1
+    assert page.html_checks.failed_count == 1
+    assert page.html_checks.failed_ids == ["2502.10003v1"]
+    assert any("could not be checked" in w for w in page.warnings)
+    # Paper 2 is authoritatively unavailable; Paper 3 must NOT be cached as unavailable.
+    assert catalog.gateway().is_unavailable("2502.10002v1") is True
+    assert catalog.gateway().is_unavailable("2502.10003v1") is False
+
+    # Now arXiv recovers: targeted recheck verifies ONLY paper 3 cleanly.
+    fail_third["active"] = False
+    with TestClient(app) as client:
+        res = client.post("/api/v1/catalog/recheck", json={"paper_ids": ["2502.10003v1"]})
+    assert res.status_code == 200
+    data = res.json()
+    assert [p["id"] for p in data["papers"]] == ["2502.10003v1"]
+    assert data["unavailable_ids"] == []
+    assert data["failed_ids"] == []

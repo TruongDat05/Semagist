@@ -42,3 +42,6 @@ exclude = ["backend.tests*", "research.tests*"]
 asyncio_mode = "auto"
 testpaths = ["backend/tests", "research/tests"]
 pythonpath = ["."]
+
+[tool.setuptools.package-data]
+"backend.app.research_metadata" = ["taxonomy.json"]

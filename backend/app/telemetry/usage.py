@@ -40,7 +40,7 @@ def configured_usage_provider() -> str:
     from urllib.parse import urlsplit
     from backend.app.core.config import get_settings
 
-    return "reference" if urlsplit(get_settings().api_url).hostname == "mkp-api.referencecloud.com" else "default"
+    return "reference" if urlsplit(get_settings().api_url).hostname == "reference-provider.example.test" else "default"
 
 
 def record_usage(
@@ -155,7 +155,7 @@ def record_usage(
                     error_type,
                     idempotency_key,
                     now, billing_attempt_id, service_charge, credits_debited,
-                    ('reference' if provider_endpoint and urlsplit(provider_endpoint).hostname == 'mkp-api.referencecloud.com' else None),
+                    ('reference' if provider_endpoint and urlsplit(provider_endpoint).hostname == 'reference-provider.example.test' else None),
                     returned_model,
                 ),
             )

@@ -1,4 +1,4 @@
-"""Single-model execution with bounded physical attempts and usage accounting."""
+"""Mode-aware execution with bounded physical attempts and usage accounting."""
 from enum import Enum
 from typing import Any, List, Optional
 from pydantic import BaseModel
@@ -56,12 +56,14 @@ def normalize_provider_error(err: Any) -> str:
     """Normalize raw exceptions or provider error strings into recognized category keys."""
     import asyncio
     import httpx
+    if _is_admission_denied(err) or isinstance(err, asyncio.CancelledError):
+        return "budget_or_cancelled"
     if getattr(err, "error_type", None):
         return err.error_type
-    if _is_admission_denied(err):
-        return "budget_or_cancelled"
     if isinstance(err, (asyncio.TimeoutError, httpx.TimeoutException)):
         return "provider_timeout"
+    if isinstance(err, (httpx.RemoteProtocolError, httpx.ReadError)):
+        return "provider_incomplete_stream"
     response = _provider_response(err)
     if response is not None:
         status = response.status_code
@@ -69,6 +71,12 @@ def normalize_provider_error(err: Any) -> str:
             return 'provider_timeout'
         if 500 <= status <= 599:
             return f'provider_{status}'
+        if 400 <= status < 500:
+            return {401: "authentication_error", 403: "authentication_error",
+                    402: "budget_or_cancelled", 404: "endpoint_not_found",
+                    429: "rate_limit_429"}.get(status, "provider_error")
+    if isinstance(err, httpx.NetworkError):
+        return "provider_unavailable"
     if getattr(err,'finish_reason',None) in {'length','max_tokens'}:
         return 'truncated_output'
     err_str = str(err).lower()
@@ -76,10 +84,16 @@ def normalize_provider_error(err: Any) -> str:
         return "authentication_error"
     if any(x in err_str for x in ("budget", "quota", "payment", "402", "cancel")):
         return "budget_or_cancelled"
+    if "incomplete chunked read" in err_str or "peer closed connection" in err_str:
+        return "provider_incomplete_stream"
+    if "empty generation" in err_str:
+        return "provider_empty_response"
     if "404" in err_str:
         return "endpoint_not_found"
     if "429" in err_str or "rate limit" in err_str:
         return "rate_limit_429"
+    if "524" in err_str:
+        return "provider_timeout"
     if "500" in err_str:
         return "provider_500"
     if "502" in err_str:
@@ -97,6 +111,14 @@ def normalize_provider_error(err: Any) -> str:
     return "provider_error"
 
 
+def is_transient_provider_error(category: str) -> bool:
+    return category in {
+        'provider_timeout', 'provider_unavailable', 'rate_limit_429',
+        'provider_500', 'provider_502', 'provider_503', 'provider_504',
+        'provider_empty_response', 'provider_incomplete_stream',
+    }
+
+
 def _provider_response(error):
     seen=set()
     while error is not None and id(error) not in seen:
@@ -109,17 +131,33 @@ def _provider_response(error):
 
 
 class ModelRouter:
-    """Single-model turn accounting and budget enforcement."""
+    """Turn accounting, mode-aware model selection, and budget enforcement."""
 
-    def __init__(self, mode: RoutingMode = RoutingMode.SINGLE_MODEL, token_budget: int = CHAT_TOKEN_LIMIT, settings=None):
+    def __init__(
+        self,
+        mode: RoutingMode = RoutingMode.SINGLE_MODEL,
+        token_budget: int = CHAT_TOKEN_LIMIT,
+        settings=None,
+        *,
+        deep_research: bool = False,
+    ):
         self.settings = settings or get_settings()
         self.mode = RoutingMode.SINGLE_MODEL
-        self.primary_model = self.settings.models.generator
+        self.deep_research = bool(deep_research)
+        self.primary_model = self.settings.models.generator_for(deep_research=self.deep_research)
         self.token_budget = token_budget
         self.usage_estimated = False
         self.budget_exhausted = False
         self.active_model = self.primary_model
         self.attempts: List[AttemptRecord] = []
+
+    def configure_for_mode(self, settings, *, deep_research: bool = False) -> str:
+        """Update active settings and model selection for Normal vs Deep mode."""
+        self.settings = settings
+        self.deep_research = bool(deep_research)
+        self.primary_model = settings.models.generator_for(deep_research=self.deep_research)
+        self.active_model = self.primary_model
+        return self.active_model
 
     def get_active_model(self) -> str:
         """Return the configured active model identifier."""
@@ -179,7 +217,7 @@ def _filter_supported_kwargs(fn, optional_kwargs):
 
 
 async def generate_reliably(*args, recover_incomplete=False, **kwargs):
-    """One transport retry, sharing the same physical-attempt and turn limits.
+    """Bounded transport retry, sharing the same physical-attempt and turn limits.
 
     Deterministic contract/auth/admission failures never trigger another paid
     call. Deep structured stages may retry incomplete output without thinking:
@@ -190,7 +228,8 @@ async def generate_reliably(*args, recover_incomplete=False, **kwargs):
     import time
     router = args[0]
     deadline = args[4] if len(args) > 4 else kwargs['deadline']
-    for attempt in range(2):
+    max_attempts = 3
+    for attempt in range(max_attempts):
         try:
             call_args, call_kwargs = list(args), dict(kwargs)
             if recover_incomplete and not attempt:
@@ -208,13 +247,14 @@ async def generate_reliably(*args, recover_incomplete=False, **kwargs):
         except Exception as error:
             category = normalize_provider_error(error)
             incomplete = recover_incomplete and category in {'truncated_output', 'provider_timeout'}
-            transient = category in {
-                'provider_timeout', 'provider_unavailable', 'rate_limit_429',
-                'provider_500', 'provider_502', 'provider_503', 'provider_504', 'provider_empty_response',
-            } or bool(category.startswith('provider_5') and category.removeprefix('provider_').isdigit())
+            transient = is_transient_provider_error(category)
+            # Keep empty-response and incomplete-output retries bounded to 1 retry (2 total calls).
+            allowed_retries = 1 if (incomplete or category == 'provider_empty_response') else 2
             from backend.app.core.http import retry_delay
-            retry_after = 0 if incomplete else retry_delay(_provider_response(error),0)
-            if (attempt or not (transient or incomplete) or router.llm_attempt_count() >= router.settings.limits.max_provider_attempts
+            response = _provider_response(error)
+            retry_after = 0 if incomplete and response is None else retry_delay(response, attempt)
+            if (getattr(error, "emitted_visible", False) or attempt >= allowed_retries or not (transient or incomplete)
+                    or router.llm_attempt_count() >= router.settings.limits.max_provider_attempts
                     or retry_after is None or time.monotonic() + retry_after + 10 >= deadline):
                 raise
             if incomplete:
@@ -283,6 +323,7 @@ async def generate_bounded(router, gateway, messages, tools, deadline, on_chunk=
         "reasoning_effort": reasoning_effort if reasoning_on else None,
         "reasoning_budget_tokens": reasoning_budget if (reasoning_on and reasoning_budget > 0) else None,
         "timeout_seconds": timeout if reasoning_on else None,
+        "_caller_retries": True,
     }
     try:
         call_kwargs = _filter_supported_kwargs(gateway.generate_step, optional_kwargs)
@@ -354,7 +395,8 @@ async def generate_bounded(router, gateway, messages, tools, deadline, on_chunk=
     if not isinstance(usage.get("input_tokens"), int) or usage["input_tokens"] <= 0:
         usage["input_tokens"] = estimated
         estimated_usage = True
-    if not isinstance(usage.get("output_tokens"), int) or usage["output_tokens"] < 0:
+    if (not isinstance(usage.get("output_tokens"), int) or usage["output_tokens"] < 0
+            or (estimated_usage and usage["output_tokens"] == 0)):
         usage["output_tokens"] = gateway.max_tokens
         estimated_usage = True
     router.usage_estimated |= estimated_usage
@@ -394,6 +436,22 @@ def estimate_input_tokens(messages, tools=None):
 
 
 _CREDIT_ERROR_TRANSLATIONS = {
+    'CREDIT_SHORTFALL': {
+        'vi': 'Credit khả dụng chưa đủ cho yêu cầu này. Hãy kiểm tra số dư và khoản tạm giữ trong mục Sử dụng.',
+        'en': 'Not enough available Credits for this request. Check your balance and holds in Usage & Billing.',
+        'fr': 'Crédits disponibles insuffisants pour cette demande. Vérifiez votre solde et vos réservations.',
+        'de': 'Für diese Anfrage reichen die verfügbaren Credits nicht aus. Prüfen Sie Guthaben und Reservierungen.',
+        'zh': '可用积分不足以完成此次请求。请查看余额和预留积分。',
+        'es': 'No hay créditos disponibles suficientes para esta solicitud. Revisa el saldo y las reservas.',
+    },
+    'WINDOW_SHORTFALL': {
+        'vi': 'Yêu cầu này vượt quá hạn mức còn khả dụng trong {window}. Xem thời gian khôi phục trong mục Sử dụng.',
+        'en': 'This request exceeds your available {window} allowance. Check Usage for recovery times.',
+        'fr': 'Cette demande dépasse le quota disponible ({window}). Consultez votre utilisation.',
+        'de': 'Diese Anfrage übersteigt das verfügbare Kontingent ({window}). Prüfen Sie Ihre Nutzung.',
+        'zh': '本次请求超出剩余可用额度（{window}）。请查看用量。',
+        'es': 'Esta solicitud supera el límite disponible ({window}). Consulta tu uso.',
+    },
     'INSUFFICIENT_CREDITS': {
         'vi': 'Tài khoản của bạn đã hết Credit. Vui lòng nạp thêm Credit hoặc nhập mã quà tặng để tiếp tục.',
         'en': 'Your Credits are exhausted. Please top up Credits or redeem a gift code to continue.',
@@ -471,8 +529,14 @@ def public_run_error(reason, error=None, language='en'):
         if isinstance(detail, dict):
             code = detail.get('code')
             msg = str(detail.get('message') or '').strip()
+            if code == 'INSUFFICIENT_CREDITS' and detail.get('exhausted') is False:
+                return localize_credit_error('CREDIT_SHORTFALL', msg, language)
             if code == 'ROLLING_TOKEN_LIMIT':
                 window = str(detail.get('quota_window') or '').lower()
+                if detail.get('exhausted') is False:
+                    labels = {'vi': ('khung giờ hiện tại (5 giờ)', 'tuần hiện tại'), 'en': ('5-hour', 'weekly')}
+                    label = labels.get((language or 'en').split('-')[0].lower(), ('5h', '7d'))[window == '7d']
+                    return localize_credit_error('WINDOW_SHORTFALL', msg, language).format(window=label)
                 return localize_credit_error('ROLLING_TOKEN_LIMIT_7D' if window == '7d' else 'ROLLING_TOKEN_LIMIT_5H', msg, language)
             if code in _CREDIT_ERROR_TRANSLATIONS or code == 'ACCOUNT_RECONCILIATION_REQUIRED':
                 effective_code = 'INSUFFICIENT_CREDITS' if code == 'ACCOUNT_RECONCILIATION_REQUIRED' else code
@@ -486,7 +550,7 @@ def public_run_error(reason, error=None, language='en'):
         if isinstance(detail, str) and detail.strip():
             return detail.replace('Research Credits', 'Credits').strip()
     kind=normalize_provider_error(error) if error is not None else ''
-    if kind in {'provider_unavailable', 'provider_empty_response'}:
+    if kind in {'provider_unavailable', 'provider_empty_response', 'provider_incomplete_stream'}:
         return 'The research service is temporarily unavailable. Please retry later.'
     if kind=='authentication_error':
         return 'The research service is temporarily unavailable. Please contact support.'
@@ -510,87 +574,121 @@ def public_run_error(reason, error=None, language='en'):
     return 'The research service could not complete this question. Please retry.'
 
 
-async def stream_bounded(router, client, messages, deadline, on_delta=None, output_token_cap=None, stage="stream", enable_reasoning=None):
-    """Stream progressive Markdown output while enforcing deadlines, token budgets, and usage accounting."""
+async def stream_bounded(router, client, messages, deadline, on_delta=None, output_token_cap=None, stage="stream", enable_reasoning=None, reasoning_budget_tokens=None):
+    """Stream progressive Markdown output while enforcing deadlines, retries, token budgets, and usage accounting."""
     import asyncio
     import time
+    from backend.app.core.http import retry_delay
+
     limits = router.settings.limits
-    remaining = deadline - time.monotonic()
-    estimated = estimate_input_tokens(messages)
-    if remaining <= 0 or router.llm_attempt_count() >= limits.max_provider_attempts:
-        raise RuntimeError("Turn deadline or attempt budget exhausted")
-    _, max_tokens, reasoning_on, reasoning_effort, reasoning_budget = _resolve_stage_token_budgets(
-        router, estimated, stage, output_token_cap, enable_reasoning=enable_reasoning
-    )
-    model = router.get_active_model()
-    timeout = min(remaining, limits.model_timeout_seconds)
-    started = time.monotonic()
-    optional_kwargs = {
-        "on_delta": on_delta,
-        "max_tokens": max_tokens,
-        "enable_reasoning": reasoning_on if reasoning_on else None,
-        "reasoning_effort": reasoning_effort if reasoning_on else None,
-        "reasoning_budget_tokens": reasoning_budget if (reasoning_on and reasoning_budget > 0) else None,
-        "timeout_seconds": timeout if reasoning_on else None,
-    }
-    try:
-        call_kwargs = _filter_supported_kwargs(client.stream_markdown, optional_kwargs)
-        result = await asyncio.wait_for(
-            client.stream_markdown(model=model, messages=messages, **call_kwargs),
-            timeout,
+    emitted_any_delta = False
+
+    def _wrapped_on_delta(piece, acc):
+        nonlocal emitted_any_delta
+        if piece:
+            emitted_any_delta = True
+        if on_delta:
+            return on_delta(piece, acc)
+        return None
+
+    for attempt_idx in range(3):
+        remaining = deadline - time.monotonic()
+        estimated = estimate_input_tokens(messages)
+        if remaining <= 0 or router.llm_attempt_count() >= limits.max_provider_attempts:
+            raise RuntimeError("Turn deadline or attempt budget exhausted")
+        _, max_tokens, reasoning_on, reasoning_effort, reasoning_budget = _resolve_stage_token_budgets(
+            router, estimated, stage, output_token_cap, enable_reasoning=enable_reasoning,
+            reasoning_budget_tokens=reasoning_budget_tokens,
         )
-    except asyncio.CancelledError as cancelled:
-        elapsed = time.monotonic() - started
-        denied = _is_admission_denied(cancelled)
-        router.record_attempt_failure("budget_or_cancelled" if denied else "cancelled")
-        attempt = router.attempts[-1]
-        attempt.billing_attempt_id = _billing_attempt_id(cancelled)
-        attempt.admission_denied = denied
-        attempt.stage = stage
-        attempt.reasoning_enabled = reasoning_on
-        attempt.elapsed_seconds = elapsed
-        attempt.latency_ms = elapsed * 1000.0
-        if denied:
-            attempt.input_tokens = 0
-            attempt.output_tokens = 0
-            attempt.usage_estimated = False
-        else:
-            attempt.input_tokens = estimated
-            attempt.output_tokens = max_tokens
-            attempt.usage_estimated = True
-        router.usage_estimated = any(a.usage_estimated for a in router.attempts)
-        raise
-    except Exception as err:
-        elapsed = time.monotonic() - started
-        is_admission_denied = _is_admission_denied(err)
-        router.handle_attempt_failure(normalize_provider_error(err), deadline - time.monotonic())
-        attempt = router.attempts[-1]
-        attempt.stage = stage
-        attempt.billing_attempt_id = _billing_attempt_id(err)
-        attempt.admission_denied = is_admission_denied
-        attempt.reasoning_enabled = bool(getattr(err, "reasoning_enabled", reasoning_on))
-        attempt.reasoning_content_present = bool(getattr(err, "reasoning_content_present", False))
-        attempt.elapsed_seconds = elapsed
-        attempt.latency_ms = elapsed * 1000.0
-        if is_admission_denied:
-            attempt.input_tokens = 0
-            attempt.output_tokens = 0
-            attempt.usage_estimated = False
-        else:
-            attempt.input_tokens = estimated
-            attempt.output_tokens = max_tokens
-            attempt.usage_estimated = True
-            observed = getattr(err, "usage", None)
-            if observed and observed.get("input_tokens") and observed.get("output_tokens") is not None:
-                attempt.input_tokens = observed["input_tokens"]
-                attempt.output_tokens = observed["output_tokens"]
-                attempt.cached_tokens = int(observed.get("cached_tokens") or 0)
-                attempt.reasoning_tokens = int(observed.get("reasoning_tokens") or 0)
-                attempt.usage_estimated = bool(observed.get("usage_estimated", False))
-        attempt.finish_reason = getattr(err, "finish_reason", None)
-        attempt.returned_model = getattr(err, "returned_model", None)
-        router.usage_estimated = any(a.usage_estimated for a in router.attempts)
-        raise
+        model = router.get_active_model()
+        timeout = min(remaining, limits.model_timeout_seconds)
+        started = time.monotonic()
+        optional_kwargs = {
+            "on_delta": _wrapped_on_delta if on_delta else None,
+            "max_tokens": max_tokens,
+            "enable_reasoning": reasoning_on if reasoning_on else None,
+            "reasoning_effort": reasoning_effort if reasoning_on else None,
+            "reasoning_budget_tokens": reasoning_budget if (reasoning_on and reasoning_budget > 0) else None,
+            "timeout_seconds": timeout if reasoning_on else None,
+            "_caller_retries": True,
+        }
+        try:
+            call_kwargs = _filter_supported_kwargs(client.stream_markdown, optional_kwargs)
+            result = await asyncio.wait_for(
+                client.stream_markdown(model=model, messages=messages, **call_kwargs),
+                timeout,
+            )
+            break
+        except asyncio.CancelledError as cancelled:
+            elapsed = time.monotonic() - started
+            denied = _is_admission_denied(cancelled)
+            router.record_attempt_failure("budget_or_cancelled" if denied else "cancelled")
+            attempt = router.attempts[-1]
+            attempt.billing_attempt_id = _billing_attempt_id(cancelled)
+            attempt.admission_denied = denied
+            attempt.stage = stage
+            attempt.reasoning_enabled = reasoning_on
+            attempt.elapsed_seconds = elapsed
+            attempt.latency_ms = elapsed * 1000.0
+            if denied:
+                attempt.input_tokens = 0
+                attempt.output_tokens = 0
+                attempt.usage_estimated = False
+            else:
+                attempt.input_tokens = estimated
+                attempt.output_tokens = max_tokens
+                attempt.usage_estimated = True
+            router.usage_estimated = any(a.usage_estimated for a in router.attempts)
+            raise
+        except Exception as err:
+            elapsed = time.monotonic() - started
+            is_admission_denied = _is_admission_denied(err)
+            category = normalize_provider_error(err)
+            router.handle_attempt_failure(category, deadline - time.monotonic())
+            attempt = router.attempts[-1]
+            attempt.stage = stage
+            attempt.billing_attempt_id = _billing_attempt_id(err)
+            attempt.admission_denied = is_admission_denied
+            attempt.reasoning_enabled = bool(getattr(err, "reasoning_enabled", reasoning_on))
+            attempt.reasoning_content_present = bool(getattr(err, "reasoning_content_present", False))
+            attempt.elapsed_seconds = elapsed
+            attempt.latency_ms = elapsed * 1000.0
+            if is_admission_denied:
+                attempt.input_tokens = 0
+                attempt.output_tokens = 0
+                attempt.usage_estimated = False
+            else:
+                attempt.input_tokens = estimated
+                attempt.output_tokens = max_tokens
+                attempt.usage_estimated = True
+                observed = getattr(err, "usage", None)
+                if observed and observed.get("input_tokens") and observed.get("output_tokens") is not None:
+                    attempt.input_tokens = observed["input_tokens"]
+                    attempt.output_tokens = observed["output_tokens"]
+                    attempt.cached_tokens = int(observed.get("cached_tokens") or 0)
+                    attempt.reasoning_tokens = int(observed.get("reasoning_tokens") or 0)
+                    attempt.usage_estimated = bool(observed.get("usage_estimated", False))
+            attempt.finish_reason = getattr(err, "finish_reason", None)
+            attempt.returned_model = getattr(err, "returned_model", None)
+            router.usage_estimated = any(a.usage_estimated for a in router.attempts)
+            transient = is_transient_provider_error(category)
+            incomplete_reasoning = bool(reasoning_on and category in {"provider_timeout", "truncated_output"} and not emitted_any_delta)
+            delay = 0.0 if (incomplete_reasoning and _provider_response(err) is None) else retry_delay(_provider_response(err), attempt_idx, maximum=8.0)
+            if (
+                attempt_idx >= 2
+                or emitted_any_delta
+                or getattr(err, "emitted_visible", False)
+                or is_admission_denied
+                or not (transient or incomplete_reasoning)
+                or router.llm_attempt_count() >= limits.max_provider_attempts
+                or delay is None
+                or time.monotonic() + delay + 5 >= deadline
+            ):
+                raise
+            if incomplete_reasoning:
+                enable_reasoning = False
+            if delay > 0:
+                await asyncio.sleep(delay)
 
     elapsed = time.monotonic() - started
     raw_usage = result.get("usage") or {}

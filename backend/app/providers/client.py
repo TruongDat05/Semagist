@@ -36,6 +36,8 @@ _tracking_context: ContextVar[Optional[Dict[str, Optional[str]]]] = ContextVar(
 @asynccontextmanager
 async def _provider_http_client(timeout: httpx.Timeout | float):
     """Yield a pooled AsyncClient in production, or an ephemeral client when monkeypatched."""
+    from backend.app import policy
+    policy.recheck()
     if httpx.AsyncClient is not _ORIGINAL_HTTPX_ASYNC_CLIENT:
         async with httpx.AsyncClient(timeout=timeout) as client:
             yield client
@@ -78,6 +80,31 @@ def provider_tracking_scope(owner_id: Optional[str], request_id: Optional[str], 
 _operation_usage = ContextVar("provider_operation_usage", default=None)
 
 
+def _error_http_status(error: Optional[BaseException]) -> Optional[int]:
+    """Walk exception cause/context chain to extract an upstream HTTP status code."""
+    seen: set[int] = set()
+    cur = error
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        status = getattr(getattr(cur, 'response', None), 'status_code', None) or getattr(cur, 'status_code', None)
+        if isinstance(status, int):
+            return status
+        cur = getattr(cur, '__cause__', None) or getattr(cur, '__context__', None)
+    return None
+
+
+def _is_pre_response_connect_error(error: Optional[BaseException]) -> bool:
+    """Return True when transport failed before the upstream server accepted a request."""
+    seen: set[int] = set()
+    cur = error
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (httpx.ConnectError, httpx.ConnectTimeout)):
+            return True
+        cur = getattr(cur, '__cause__', None) or getattr(cur, '__context__', None)
+    return False
+
+
 def track_operation(operation):
     """Reserve before dispatch; every physical attempt has a durable deterministic ID."""
     from functools import wraps
@@ -85,6 +112,8 @@ def track_operation(operation):
     def decorate(function):
         @wraps(function)
         async def tracked(self, *args, **kwargs):
+            if operation == "rerank" and not kwargs["documents"]:
+                return []
             ctx = _tracking_context.get() or {}
             owner_id = getattr(self, 'owner_id', None) or ctx.get('owner_id')
             request_id = getattr(self, 'request_id', None) or ctx.get('request_id')
@@ -97,9 +126,9 @@ def track_operation(operation):
             stage = 'vision' if operation == 'vision' else ('stream' if function.__name__ == 'stream_markdown' else getattr(self,'expected_stage','chat')) if chat else operation
             if stage == 'scope':
                 stage = 'research_scope'
-            model = (kwargs.get('model') or (args[0] if args else settings.models.generator)) if chat else (self.embedding_model if operation=='embedding' else self.reranker_model)
+            model = kwargs['model'] if chat else (self.embedding_model if operation == 'embedding' else self.reranker_model)
             if chat:
-                messages = kwargs.get('messages') or (args[1] if len(args)>1 else [])
+                messages = kwargs['messages']
                 from backend.app.agent.model_router import estimate_input_tokens
                 estimate = estimate_input_tokens(messages,kwargs.get('tools'))
                 # estimate_input_tokens already uses a conservative ~3 bytes/token bound.
@@ -107,10 +136,12 @@ def track_operation(operation):
                 output_bound = int(kwargs.get('max_tokens') or getattr(self,'max_tokens',settings.limits.max_final_answer_tokens))
                 payload = [messages,kwargs.get('tools'),output_bound,bool(kwargs.get('enable_reasoning', False))]
             else:
-                texts = (args[0] if args else kwargs.get('texts',[])) if operation=='embedding' else [args[0] if args else kwargs.get('query','')] + list(args[1] if len(args)>1 else kwargs.get('documents',[]))
-                prefix = kwargs.get('prefix','passage: ') if operation=='embedding' else ''
-                payload = [texts,prefix]
-                byte_len = sum(len((prefix+text).encode()) for text in texts)
+                if operation == "embedding":
+                    texts = [_format_embedding_input(text, kwargs["prefix"], model) for text in kwargs["texts"]]
+                else:
+                    texts = [kwargs["query"], *(doc[:_RERANK_MAX_DOC_CHARS] for doc in kwargs["documents"])]
+                payload = texts
+                byte_len = sum(len(text.encode()) for text in texts)
                 estimate,output_bound = max(1,(byte_len+3)//4),0
                 input_bound = max(1,(byte_len+2)//3)+128
             logical = hashlib.sha256(json.dumps([stage,model,payload],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
@@ -131,8 +162,13 @@ def track_operation(operation):
                         failure = RuntimeError('Research service is not configured')
                         failure.admission_denied = True
                         raise failure
-                    allowed_model = settings.models.vision if operation == 'vision' else settings.models.generator
-                    if chat and allowed_model and model != allowed_model:
+                    if operation == 'vision':
+                        allowed_models = {settings.models.vision} if settings.models.vision else set()
+                    elif chat:
+                        allowed_models = settings.models.allowed_chat_models()
+                    else:
+                        allowed_models = set()
+                    if chat and model not in allowed_models:
                         failure = ValueError('Unsupported research operation')
                         failure.admission_denied = True
                         raise failure
@@ -238,17 +274,39 @@ def track_operation(operation):
                 _operation_usage.reset(usage_token)
                 if hold:
                     from backend.app.telemetry.usage import record_usage
-                    # No counters after timeout/cancellation: retain the reservation
-                    # for reconciliation instead of inventing a final debit.
-                    uncertain = not observed or bool(observed.get('usage_estimated',False))
-                    if uncertain:
-                        row['input_tokens'],row['output_tokens'] = input_bound,output_bound
-                        row['usage_estimated'] = True
+                    # Deterministic client rejections (400/401/403/404/422) and pre-response
+                    # connect failures never execute upstream inference and bill zero tokens;
+                    # settle cleanly instead of stranding the hold in 'uncertain' forever.
+                    err_status = _error_http_status(error) if error is not None else None
+                    has_verified_usage = (
+                        bool(observed)
+                        and not bool(observed.get('usage_estimated', False))
+                        and (int(observed.get('input_tokens') or 0) > 0 or int(observed.get('output_tokens') or 0) > 0)
+                    )
+                    deterministic_zero = bool(
+                        error is not None
+                        and not has_verified_usage
+                        and (
+                            (isinstance(err_status, int) and err_status in (400, 401, 403, 404, 422))
+                            or _is_pre_response_connect_error(error)
+                        )
+                    )
+                    if deterministic_zero:
+                        uncertain = False
+                        row['input_tokens'], row['output_tokens'] = 0, 0
+                        row['usage_estimated'] = False
+                    else:
+                        # No counters after timeout/cancellation: retain the reservation
+                        # for reconciliation instead of inventing a final debit.
+                        uncertain = not observed or bool(observed.get('usage_estimated',False))
+                        if uncertain:
+                            row['input_tokens'],row['output_tokens'] = input_bound,output_bound
+                            row['usage_estimated'] = True
                     try:
                         # Synchronous by design: cancellation cannot interrupt the
                         # atomic persistence/settlement transaction once dispatch occurred.
                         record_usage(owner_id=owner_id,run_id=run_id,request_id=request_id or run_id,
-                            operation=stage,provider='default',model=model,input_tokens=row['input_tokens'],
+                            operation=stage,provider=getattr(self, 'provider_name', 'default'),model=model,input_tokens=row['input_tokens'],
                             output_tokens=row['output_tokens'],cached_tokens=int(observed.get('cached_tokens',0)),
                             reasoning_tokens=int(observed.get('reasoning_tokens',0)),latency_ms=row['latency_ms'],
                             status=row['status'],usage_is_estimated=row['usage_estimated'],error_type=row['error_type'],
@@ -268,7 +326,7 @@ def track_operation(operation):
                     from backend.app.telemetry.usage import record_usage
                     # Offline fixtures retain telemetry but never create wallet debits.
                     ordinal = len(self.operations)
-                    record_usage(owner_id,stage,'default',model,input_tokens=row['input_tokens'],
+                    record_usage(owner_id,stage,self.provider_name,model,input_tokens=row['input_tokens'],
                         output_tokens=0,latency_ms=row['latency_ms'],status=row['status'],
                         usage_is_estimated=row['usage_estimated'],error_type=row['error_type'],
                         idempotency_key=f'mock:{operation_key}:{ordinal}',auto_price=True)
@@ -290,8 +348,83 @@ def _normalize_base_url(api_url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, base_path, "", "")).rstrip("/")
 
 
+def is_retryable_provider_error(exc: BaseException) -> bool:
+    from backend.app.agent.model_router import is_transient_provider_error, normalize_provider_error
+
+    return is_transient_provider_error(normalize_provider_error(exc))
+
+
+def bounded_backoff_delay(
+    attempt: int,
+    response: Optional[httpx.Response] = None,
+    *,
+    base: float = 0.75,
+    cap: float = 8.0,
+) -> Optional[float]:
+    from backend.app.core.http import retry_delay
+    if response is not None:
+        header_delay = retry_delay(response, attempt, maximum=cap)
+        if header_delay is None:
+            return None
+        return min(cap, max(base * (2 ** attempt), header_delay))
+    return min(cap, base * (2 ** attempt))
+
+
+def with_provider_retry(max_retries: int = 2):
+    """Bounded transport/empty-generation retry placed OUTSIDE track_operation so every physical attempt is metered."""
+    from functools import wraps
+
+    def decorate(function):
+        signature = inspect.signature(function)
+
+        @wraps(function)
+        async def retried(self, *args, **kwargs):
+            # Normalize legacy positional arguments before checking mock mode or reserving credit.
+            if args:
+                kwargs = dict(signature.bind(self, *args, **kwargs).arguments)
+                kwargs.pop("self")
+                args = ()
+            caller_retries = bool(kwargs.pop("_caller_retries", False))
+            settings = get_settings()
+            is_mock = kwargs.get("mock")
+            if is_mock is None:
+                is_mock = settings.mock_providers if getattr(self, "mock", None) is None else self.mock
+            if caller_retries or is_mock or max_retries <= 0:
+                return await function(self, *args, **kwargs)
+            turn_budget = float(getattr(settings.limits, "turn_timeout_seconds", 120.0) or 120.0)
+            req_budget = kwargs.get("timeout_seconds")
+            effective_budget = min(turn_budget, float(req_budget)) if req_budget else turn_budget
+            deadline = time.monotonic() + effective_budget
+            for attempt in range(max_retries + 1):
+                try:
+                    async with asyncio.timeout(deadline - time.monotonic()):
+                        return await function(self, *args, **kwargs)
+                except Exception as exc:
+                    if (
+                        attempt >= max_retries
+                        or getattr(exc, "emitted_visible", False)
+                        or not is_retryable_provider_error(exc)
+                    ):
+                        raise
+                    from backend.app.agent.model_router import _provider_response
+                    delay = bounded_backoff_delay(attempt, _provider_response(exc))
+                    if delay is None or time.monotonic() + delay + 1.0 >= deadline:
+                        raise
+                    await asyncio.sleep(delay)
+        return retried
+
+    return decorate
+
+
+_RERANK_MAX_DOC_CHARS = 12_000
+
+
+def _format_embedding_input(text: str, prefix: str, model_id: str) -> str:
+    return f"{prefix}{text}" if prefix and not text.startswith(prefix) else text
+
+
 class RetrievalClient:
-    """Embedding and reranking client sharing API_URL and API_KEY."""
+    """Embedding and reranking client using a dedicated endpoint when configured, falling back to API_URL/API_KEY."""
 
     def __init__(
         self,
@@ -309,9 +442,19 @@ class RetrievalClient:
         self.owner_id = owner_id
         self.request_id = request_id
         self.run_id = run_id
-        self._last_operation_usage: Optional[Dict[str, Any]] = None
-        self.api_url = api_url if api_url is not None else settings.api_url
-        self.api_key = api_key if api_key is not None else settings.api_key
+        use_retrieval = (
+            api_url is None
+            and api_key is None
+            and bool(settings.retrieval_api_url or settings.retrieval_api_key)
+        )
+        if use_retrieval:
+            self.api_url = settings.retrieval_api_url
+            self.api_key = settings.retrieval_api_key
+            self.provider_name = "retrieval"
+        else:
+            self.api_url = api_url if api_url is not None else settings.api_url
+            self.api_key = api_key if api_key is not None else (settings.api_key if self.api_url == settings.api_url else "")
+            self.provider_name = "default"
         self.base_url = _normalize_base_url(self.api_url)
         self.embedding_url = f"{self.base_url}/v1/embeddings" if self.base_url else ""
         self.rerank_url = f"{self.base_url}/v1/rerank" if self.base_url else ""
@@ -329,48 +472,95 @@ class RetrievalClient:
             vec = vec / norm
         return vec.tolist()
 
-    @track_operation("embedding")
     async def get_embeddings(
         self,
         texts: List[str],
         prefix: str = "passage: ",
         mock: Optional[bool] = None,
     ) -> List[List[float]]:
-        """Fetch embeddings for a batch of strings, applying the configured prefix."""
-        prefixed = [f"{prefix}{t}" if not t.startswith(prefix) else t for t in texts]
+        """Each HTTP batch has its own hold, usage record and retry boundary."""
+        if not texts:
+            return []
+        batch_size = 32
+        slices = [texts[start:start + batch_size] for start in range(0, len(texts), batch_size)]
+        if len(slices) == 1:
+            return await self._embedding_batch(slices[0], prefix=prefix, mock=mock)
+
+        # Ingest may overlap the first question. Leave room for title and
+        # routing/query calls instead of exhausting the user's credit holds.
+        parallelism = 8
+        if self.owner_id and prefix == "passage: ":
+            from backend.app.credits import get_credit_settings
+            limit = get_credit_settings()["max_active_holds_per_user"]
+            parallelism = max(1, min(parallelism, limit - 2))
+        semaphore = asyncio.Semaphore(parallelism)
+
+        async def _run_batch(batch_idx: int, batch_texts: List[str]) -> List[List[float]]:
+            if batch_idx > 0:
+                await asyncio.sleep(0.005 * min(batch_idx, 3))
+            async with semaphore:
+                return await self._embedding_batch(batch_texts, prefix=prefix, mock=mock)
+
+        tasks = [asyncio.create_task(_run_batch(idx, batch_texts)) for idx, batch_texts in enumerate(slices)]
+        try:
+            batches = await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        vectors: List[List[float]] = []
+        for batch in batches:
+            if vectors and batch and len(batch[0]) != len(vectors[0]):
+                raise ValueError("Inconsistent embedding dimensions")
+            vectors.extend(batch)
+        return vectors
+
+    @with_provider_retry(max_retries=2)
+    @track_operation("embedding")
+    async def _embedding_batch(self, texts, *, prefix, mock):
+        prefixed = [_format_embedding_input(t, prefix, self.embedding_model) for t in texts]
 
         is_mock = (get_settings().mock_providers if self.mock is None else self.mock) if mock is None else mock
         if not is_mock and (not self.base_url or not self.api_key):
-            raise RuntimeError("API_URL and API_KEY not configured for live embeddings")
+            raise RuntimeError("Embedding provider URL and API key not configured for live embeddings")
         if not is_mock and not self.embedding_model:
             raise RuntimeError("EMBEDDING_MODEL not configured for live embeddings")
 
         if is_mock:
             return [self._generate_deterministic_vector(t, dim=1024) for t in prefixed]
 
-        async with _provider_http_client(httpx.Timeout(20.0, connect=10.0)) as client:
-            headers = {
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            }
-            body = {
-                "model": self.embedding_model,
-                "input": prefixed,
-            }
-            res = await client.post(self.embedding_url, json=body, headers=headers,
-                                    timeout=httpx.Timeout(20.0, pool=get_settings().capacity.provider_pool_timeout_seconds))
+        is_retrieval = self.provider_name == "retrieval"
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        body: Dict[str, Any] = {"model": self.embedding_model, "input": prefixed}
+        if is_retrieval:
+            headers["X-Title"] = "Semagist"
+            body["provider"] = {"sort": "latency"}
+        async with _provider_http_client(httpx.Timeout(20.0, connect=6.0)) as client:
+            res = await client.post(
+                self.embedding_url,
+                json=body,
+                headers=headers,
+                timeout=httpx.Timeout(20.0, connect=6.0, pool=get_settings().capacity.provider_pool_timeout_seconds),
+            )
             res.raise_for_status()
             data = res.json()
-            prompt_tokens = _extract_retrieval_input_tokens(data)
-            if prompt_tokens > 0:
-                _operation_usage.set({"input_tokens": prompt_tokens, "usage_estimated": False})
-            items = data.get("data", [])
-            items.sort(key=lambda x: x.get("index", 0))
-            vectors = [item["embedding"] for item in items]
-            if len(vectors) != len(texts) or any(len(v) != 1024 or not all(np.isfinite(x) for x in v) for v in vectors):
-                raise ValueError("Malformed embedding response")
-            return vectors
+        tokens = _extract_retrieval_input_tokens(data)
+        if tokens > 0:
+            _operation_usage.set({"input_tokens": tokens, "usage_estimated": False})
+        items = data.get("data", [])
+        if (not isinstance(items, list) or len(items) != len(texts)
+                or any(not isinstance(item, dict) or type(item.get("index")) is not int for item in items)
+                or {item["index"] for item in items} != set(range(len(texts)))):
+            raise ValueError("Malformed embedding response indices")
+        vectors = [item.get("embedding") for item in sorted(items, key=lambda item: item["index"])]
+        if any(not isinstance(v, list) or not v or len(v) != len(vectors[0])
+               or not all(type(x) in (int, float) and np.isfinite(x) for x in v) for v in vectors):
+            raise ValueError("Malformed embedding response")
+        return vectors
 
+    @with_provider_retry(max_retries=2)
     @track_operation("rerank")
     async def rerank(
         self,
@@ -381,7 +571,7 @@ class RetrievalClient:
         """Rerank documents against query. Returns list of (doc_index, score)."""
         is_mock = (get_settings().mock_providers if self.mock is None else self.mock) if mock is None else mock
         if not is_mock and (not self.base_url or not self.api_key):
-            raise RuntimeError("API_URL and API_KEY not configured for live reranking")
+            raise RuntimeError("Rerank provider URL and API key not configured for live reranking")
         if not is_mock and not self.reranker_model:
             raise RuntimeError("RERANKER_MODEL not configured for live reranking")
 
@@ -396,24 +586,37 @@ class RetrievalClient:
             results.sort(key=lambda x: (-x[1], x[0]))
             return results
 
-        async with _provider_http_client(httpx.Timeout(20.0, connect=10.0)) as client:
+        is_retrieval = self.provider_name == "retrieval"
+        capped_docs = [(d or "")[:_RERANK_MAX_DOC_CHARS] for d in documents]
+        async with _provider_http_client(httpx.Timeout(15.0, connect=6.0)) as client:
             headers = {
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
             }
-            body = {
+            if is_retrieval:
+                headers["X-Title"] = "Semagist"
+            body: Dict[str, Any] = {
                 "model": self.reranker_model,
                 "query": query,
-                "documents": documents,
+                "documents": capped_docs,
             }
-            res = await client.post(self.rerank_url, json=body, headers=headers,
-                                    timeout=httpx.Timeout(20.0, pool=get_settings().capacity.provider_pool_timeout_seconds))
+            if is_retrieval:
+                body["top_n"] = len(capped_docs)
+                body["provider"] = {"sort": "latency"}
+            res = await client.post(
+                self.rerank_url,
+                json=body,
+                headers=headers,
+                timeout=httpx.Timeout(15.0, connect=6.0, pool=get_settings().capacity.provider_pool_timeout_seconds),
+            )
             res.raise_for_status()
             data = res.json()
             prompt_tokens = _extract_retrieval_input_tokens(data)
             if prompt_tokens > 0:
                 _operation_usage.set({"input_tokens": prompt_tokens, "usage_estimated": False})
             results = data.get("results", [])
+            if any(type(r.get("index")) is not int for r in results):
+                raise ValueError("Malformed rerank response indices")
             scores = [(r["index"], float(r["relevance_score"])) for r in results]
             if not scores or len({i for i, _ in scores}) != len(scores) or any(
                 not 0 <= i < len(documents) or not np.isfinite(v) for i, v in scores
@@ -624,10 +827,12 @@ def _build_thinking_payload(
     enable_reasoning: bool = False,
     reasoning_effort: Optional[str] = None,
     reasoning_budget_tokens: Optional[int] = None,
+    model: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build gateway-verified thinking control without conflicting enable/disable flags."""
     if not enable_reasoning:
-        return {"chat_template_kwargs": {"enable_thinking": False}}
+        payload: Dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
+        return payload
     thinking: Dict[str, Any] = {"type": "enabled"}
     if reasoning_budget_tokens is not None and int(reasoning_budget_tokens) > 0:
         thinking["budget_tokens"] = int(reasoning_budget_tokens)
@@ -734,9 +939,9 @@ def stage_response_format(stage):
     Audit hashes are bound by the server after decoding, never generated by the
     model. A JSON-object hint alone cannot enforce the stage-specific envelope.
     """
-    if stage not in {'draft0', 'audit0', 'correction1', 'audit1', 'scope'}:
+    if stage not in {'draft0', 'audit0', 'correction1', 'audit1'}:
         return {'type': 'json_object'}
-    key = 'research_plan' if stage == 'scope' else 'verification_report' if stage.startswith('audit') else 'answer_draft'
+    key = 'verification_report' if stage.startswith('audit') else 'answer_draft'
     # Enforce the envelope on the wire. Rich per-character/union grammars on
     # the live gateway caused repeated TeX and truncated strings (see probes).
     # The complete strict Pydantic record, exact quote IDs and hashes are still
@@ -869,6 +1074,32 @@ def _strip_reasoning_tags(text: str) -> str:
     return cleaned
 
 
+async def _stream_events(response):
+    """Accept a finish reason or [DONE]. EOF by itself cannot confirm a complete answer."""
+    finished = False
+    async for line in response.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            return
+        if not data:
+            continue
+        try:
+            chunk = json.loads(data)
+        except ValueError as error:
+            raise httpx.RemoteProtocolError("Invalid streaming event") from error
+        if not isinstance(chunk, dict) or chunk.get("error"):
+            raise RuntimeError("Provider rejected the stream")
+        choice = (chunk.get("choices") or [{}])[0]
+        if choice.get("finish_reason") == "error" or choice.get("error"):
+            raise RuntimeError("Provider rejected the stream")
+        finished |= bool(choice.get("finish_reason"))
+        yield chunk
+    if not finished:
+        raise httpx.RemoteProtocolError("Incomplete provider stream")
+
+
 class LLMClient:
     """Call the configured chat completion model directly using shared API_URL/API_KEY."""
 
@@ -876,10 +1107,11 @@ class LLMClient:
         settings = get_settings()
         self.mock = mock
         self.api_url = api_url if api_url is not None else settings.api_url
-        self.api_key = api_key if api_key is not None else settings.api_key
+        self.api_key = api_key if api_key is not None else (settings.api_key if self.api_url == settings.api_url else "")
         self.base_url = _normalize_base_url(self.api_url)
         self.endpoint = f"{self.base_url}/v1/chat/completions" if self.base_url else ""
 
+    @with_provider_retry(max_retries=2)
     @track_operation("chat")
     async def stream_markdown(
         self,
@@ -893,19 +1125,32 @@ class LLMClient:
         reasoning_budget_tokens: Optional[int] = None,
         timeout_seconds: Optional[float] = None,
         mock: Optional[bool] = None,
+        _caller_retries: bool = False,
     ) -> Dict[str, Any]:
         """Stream progressive Markdown + LaTeX + inline [passage_id] citations in real time."""
         settings = get_settings()
         is_mock = (settings.mock_providers if self.mock is None else self.mock) if mock is None else mock
-        expected_model = settings.models.generator
-        if not is_mock and not expected_model:
+        allowed_models = settings.models.allowed_chat_models()
+        if not is_mock and not allowed_models:
             raise RuntimeError("CHAT_MODEL not configured for live request")
-        if expected_model and model != expected_model:
-            raise ValueError(f"Semagist only supports the configured model ({expected_model})")
+        if allowed_models and model not in allowed_models:
+            raise ValueError(f"Semagist only supports the configured model ({', '.join(sorted(allowed_models))})")
         if not is_mock and (not self.base_url or not self.api_key):
             raise RuntimeError(f"API_URL and API_KEY not configured for live request ({model})")
 
         if is_mock:
+            if messages and "GROUNDED_DEEP_AUDIT_V2" in message_text(messages[0]):
+                return {
+                    "text": '{"needs_revision":false,"missing_aspects":[],"contradictions":[],"unsupported_claims":[],"recovery_query":""}',
+                    "returned_model": "fixture-extractive",
+                    "finish_reason": "stop",
+                    "latency_ms": 2.0,
+                    "reasoning_enabled": False,
+                    "reasoning_content_present": False,
+                    "usage_estimated": False,
+                    "usage_details": {"input_tokens": 120, "output_tokens": 24, "cached_tokens": 0, "reasoning_tokens": 0},
+                    "usage": {"input_tokens": 120, "output_tokens": 24},
+                }
             spans = getattr(self, "stage_payload", {}).get("view", {}).get("spans", [])
             if spans:
                 parts = []
@@ -967,10 +1212,10 @@ class LLMClient:
                 "stream": True,
                 "stream_options": {"include_usage": True},
                 "max_tokens": max_tokens or getattr(self, "max_tokens", settings.limits.max_final_answer_tokens),
-                **_build_thinking_payload(enable_reasoning, reasoning_effort, reasoning_budget_tokens),
+                **_build_thinking_payload(enable_reasoning, reasoning_effort, reasoning_budget_tokens, model=model),
             }
             accumulated: List[str] = []
-            finish_reason = "stop"
+            finish_reason: Optional[str] = None
             returned_model = model
             prompt_tokens = 0
             completion_tokens = 0
@@ -985,16 +1230,7 @@ class LLMClient:
             try:
                 async with client.stream("POST", self.endpoint, json=body, headers=headers, timeout=http_timeout) as stream_res:
                     stream_res.raise_for_status()
-                    async for line in stream_res.aiter_lines():
-                        if not line.startswith("data: "):
-                            continue
-                        data_str = line[6:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data_str)
-                        except Exception:
-                            continue
+                    async for chunk in _stream_events(stream_res):
                         if chunk.get("model"):
                             returned_model = chunk["model"]
                         if chunk.get("usage"):
@@ -1035,21 +1271,48 @@ class LLMClient:
                     "output_tokens": estimated_out,
                     "cached_tokens": cached_tokens,
                     "reasoning_tokens": reasoning_tokens,
-                    "usage_estimated": not saw_usage,
+                    "usage_estimated": not saw_usage or prompt_tokens <= 0 or completion_tokens <= 0,
                 }
-                raise StagePayloadError(
+                wrapped = StagePayloadError(
                     str(err) or "Streaming provider error",
                     observed,
-                    finish_reason,
+                    finish_reason or "error",
                     returned_model,
                     reasoning_enabled=bool(enable_reasoning),
                     reasoning_content_present=reasoning_content_present,
-                ) from err
+                )
+                wrapped.emitted_visible = on_delta is not None and visible_len_emitted > 0
+                if isinstance(err, (httpx.RemoteProtocolError, httpx.ReadError)) or "incomplete chunked read" in str(err).lower():
+                    wrapped.error_type = "provider_incomplete_stream"
+                elif isinstance(err, httpx.TimeoutException) or (
+                    isinstance(err, httpx.HTTPStatusError) and err.response is not None and err.response.status_code == 524
+                ):
+                    wrapped.error_type = "provider_timeout"
+                raise wrapped from err
+
+            finish_reason = finish_reason or "stop"
 
             latency_ms = (time.monotonic() - started) * 1000.0
             full_text = _strip_reasoning_tags("".join(accumulated)).strip()
             usage_estimated = not saw_usage or prompt_tokens <= 0 or completion_tokens <= 0
             out_tokens = completion_tokens if completion_tokens > 0 else max(0, len(full_text.encode()) // 4)
+
+            if finish_reason == "stop" and not full_text:
+                raise StagePayloadError(
+                    "Empty generation",
+                    {
+                        "input_tokens": prompt_tokens,
+                        "output_tokens": out_tokens,
+                        "cached_tokens": cached_tokens,
+                        "reasoning_tokens": reasoning_tokens,
+                        "usage_estimated": usage_estimated,
+                    },
+                    finish_reason,
+                    returned_model,
+                    reasoning_enabled=bool(enable_reasoning),
+                    reasoning_content_present=reasoning_content_present,
+                    visible_output="",
+                )
 
             if finish_reason in {"length", "max_tokens"} and not full_text:
                 raise StagePayloadError(
@@ -1089,6 +1352,7 @@ class LLMClient:
                 },
             }
 
+    @with_provider_retry(max_retries=2)
     @track_operation("chat")
     async def generate_step(
         self,
@@ -1102,16 +1366,17 @@ class LLMClient:
         reasoning_effort: Optional[str] = None,
         reasoning_budget_tokens: Optional[int] = None,
         timeout_seconds: Optional[float] = None,
+        _caller_retries: bool = False,
     ) -> Dict[str, Any]:
         """Send one structured JSON generation request to the configured chat endpoint."""
         settings = get_settings()
         is_mock = (settings.mock_providers if self.mock is None else self.mock) if mock is None else mock
-        expected_model = settings.models.generator
+        allowed_models = settings.models.allowed_chat_models()
 
-        if not is_mock and not expected_model:
+        if not is_mock and not allowed_models:
             raise RuntimeError("CHAT_MODEL not configured for live request")
-        if expected_model and model != expected_model:
-            raise ValueError(f"Semagist only supports the configured model ({expected_model})")
+        if allowed_models and model not in allowed_models:
+            raise ValueError(f"Semagist only supports the configured model ({', '.join(sorted(allowed_models))})")
 
         if not is_mock and (not self.base_url or not self.api_key):
             raise RuntimeError(f"API_URL and API_KEY not configured for live request ({model})")
@@ -1218,14 +1483,14 @@ class LLMClient:
                 "max_tokens": max_tokens or getattr(self, "max_tokens", settings.limits.max_final_answer_tokens),
                 "tool_choice": "none",
                 "response_format": stage_response_format(getattr(self, 'expected_stage', None)),
-                **_build_thinking_payload(enable_reasoning, reasoning_effort, reasoning_budget_tokens),
+                **_build_thinking_payload(enable_reasoning, reasoning_effort, reasoning_budget_tokens, model=model),
             }
             if body["stream"]:
                 body["stream_options"] = {"include_usage": True}
 
             if on_chunk:
                 accumulated_content: List[str] = []
-                finish_reason = "stop"
+                finish_reason: Optional[str] = None
                 returned_model = model
                 prompt_tokens = 0
                 completion_tokens = 0
@@ -1238,39 +1503,33 @@ class LLMClient:
                 try:
                     async with client.stream("POST", self.endpoint, json=body, headers=headers, timeout=http_timeout) as stream_res:
                         stream_res.raise_for_status()
-                        async for line in stream_res.aiter_lines():
-                            if not line.startswith("data: "):
-                                continue
-                            data_str = line[6:].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                chunk = json.loads(data_str)
-                                if chunk.get("model"):
-                                    returned_model = chunk["model"]
-                                if "usage" in chunk and chunk["usage"]:
-                                    parsed_u = _extract_usage_details(chunk["usage"])
-                                    prompt_tokens = parsed_u["input_tokens"] or prompt_tokens
-                                    completion_tokens = parsed_u["output_tokens"] or completion_tokens
-                                    cached_tokens = parsed_u["cached_tokens"] or cached_tokens
-                                    reasoning_tokens = parsed_u["reasoning_tokens"] or reasoning_tokens
-                                    saw_usage = True
-                                choice = (chunk.get("choices") or [{}])[0]
-                                delta = choice.get("delta", {})
-                                if delta.get("reasoning_content") or delta.get("reasoning"):
-                                    reasoning_content_present = True
-                                content_delta = delta.get("content", "")
-                                if choice.get("finish_reason"):
-                                    finish_reason = choice["finish_reason"]
-                                if content_delta:
-                                    accumulated_content.append(content_delta)
-                                    full_raw = "".join(accumulated_content)
-                                    partial_text = extract_partial_answer_text(full_raw)
-                                    res = on_chunk(content_delta, partial_text)
-                                    if inspect.isawaitable(res):
-                                        await res
-                            except Exception:
-                                continue
+                        async for chunk in _stream_events(stream_res):
+                            if chunk.get("model"):
+                                returned_model = chunk["model"]
+                            if "usage" in chunk and chunk["usage"]:
+                                parsed_u = _extract_usage_details(chunk["usage"])
+                                prompt_tokens = parsed_u["input_tokens"] or prompt_tokens
+                                completion_tokens = parsed_u["output_tokens"] or completion_tokens
+                                cached_tokens = parsed_u["cached_tokens"] or cached_tokens
+                                reasoning_tokens = parsed_u["reasoning_tokens"] or reasoning_tokens
+                                saw_usage = True
+                            choice = (chunk.get("choices") or [{}])[0]
+                            delta = choice.get("delta", {})
+                            if delta.get("reasoning_content") or delta.get("reasoning"):
+                                reasoning_content_present = True
+                            content_delta = delta.get("content", "")
+                            if choice.get("finish_reason"):
+                                finish_reason = choice["finish_reason"]
+                            if content_delta:
+                                accumulated_content.append(content_delta)
+                                stage_name = getattr(self, "expected_stage", None)
+                                if stage_name in {"draft0", "audit0", "correction1", "audit1"}:
+                                    partial_text = ""
+                                else:
+                                    partial_text = extract_partial_answer_text("".join(accumulated_content))
+                                res = on_chunk(content_delta, partial_text)
+                                if inspect.isawaitable(res):
+                                    await res
                 except Exception as err:
                     content = "".join(accumulated_content)
                     estimated_out = completion_tokens if saw_usage else max(0, len(content.encode()) // 4)
@@ -1279,16 +1538,26 @@ class LLMClient:
                         "output_tokens": estimated_out,
                         "cached_tokens": cached_tokens,
                         "reasoning_tokens": reasoning_tokens,
-                        "usage_estimated": not saw_usage,
+                        "usage_estimated": not saw_usage or prompt_tokens <= 0 or completion_tokens <= 0,
                     }
-                    raise StagePayloadError(
+                    wrapped = StagePayloadError(
                         str(err) or "Streaming provider error",
                         observed,
-                        finish_reason,
+                        finish_reason or "error",
                         returned_model,
                         reasoning_enabled=bool(enable_reasoning),
                         reasoning_content_present=reasoning_content_present,
-                    ) from err
+                    )
+                    wrapped.emitted_visible = bool(accumulated_content)
+                    if isinstance(err, (httpx.RemoteProtocolError, httpx.ReadError)) or "incomplete chunked read" in str(err).lower():
+                        wrapped.error_type = "provider_incomplete_stream"
+                    elif isinstance(err, httpx.TimeoutException) or (
+                        isinstance(err, httpx.HTTPStatusError) and err.response is not None and err.response.status_code == 524
+                    ):
+                        wrapped.error_type = "provider_timeout"
+                    raise wrapped from err
+
+                finish_reason = finish_reason or "stop"
 
                 latency_ms = (time.monotonic() - started) * 1000.0
                 content = "".join(accumulated_content)
@@ -1366,7 +1635,10 @@ class LLMClient:
             reasoning_content_present = bool(message.get("reasoning_content") or message.get("reasoning"))
             raw_u = data.get("usage")
             observed_usage = _extract_usage_details(raw_u)
-            observed_usage["usage_estimated"] = not isinstance(raw_u, dict) or observed_usage["input_tokens"] <= 0
+            observed_usage["usage_estimated"] = (
+                not isinstance(raw_u, dict) or observed_usage["input_tokens"] <= 0
+                or (raw_u.get("completion_tokens") is None and raw_u.get("output_tokens") is None)
+            )
             if finish_reason in {"length", "max_tokens"}:
                 raise StagePayloadError(
                     "Truncated provider output",
@@ -1416,8 +1688,9 @@ class VisionClient:
     def __init__(self, mock=None):
         settings = get_settings()
         self.mock = mock
-        self.api_key = settings.api_key
-        self.base_url = _normalize_base_url(settings.api_url)
+        separate = bool(settings.vision_api_key or settings.vision_api_url)
+        self.api_key = settings.vision_api_key if separate else settings.api_key
+        self.base_url = _normalize_base_url(settings.vision_api_url if separate else settings.api_url)
         self.endpoint = f'{self.base_url}/v1/chat/completions'
 
     @track_operation('vision')
@@ -1438,12 +1711,16 @@ class VisionClient:
         async with _provider_http_client(timeout) as client:
             response = await client.post(self.endpoint, headers={'Authorization':f'Bearer {self.api_key}'}, timeout=timeout,
                 json={'model':model,'messages':messages,'temperature':0,'max_tokens':max_tokens,
-                      'response_format':{'type':'json_object'}})
+                      'response_format':{'type':'json_object'},
+                      **_build_thinking_payload(enable_reasoning=False, model=model)})
             response.raise_for_status()
             data = response.json()
         raw_usage = data.get('usage')
         usage = _extract_usage_details(raw_usage)
-        usage['usage_estimated'] = not isinstance(raw_usage, dict) or usage['input_tokens'] <= 0
+        usage['usage_estimated'] = (
+            not isinstance(raw_usage, dict) or usage['input_tokens'] <= 0
+            or (raw_usage.get('completion_tokens') is None and raw_usage.get('output_tokens') is None)
+        )
         try:
             choice = data['choices'][0]
             finish_reason = choice.get('finish_reason')
@@ -1484,3 +1761,112 @@ class VisionClient:
         return {**result.model_dump(mode='json'), 'usage_details':usage,
                 'usage':{'input_tokens':usage['input_tokens'],'output_tokens':usage['output_tokens']},
                 'returned_model':data.get('model',model),'finish_reason':choice.get('finish_reason')}
+
+
+class DecisionClient:
+    """Optional decision service configured with a complete endpoint URL."""
+
+    def __init__(self, mock: Optional[bool] = None):
+        settings = get_settings()
+        self.mock = mock
+        self.model = settings.models.decision
+        self.api_key = settings.decision_api_key
+        self.endpoint = settings.decision_api_url
+        self.owner_id: Optional[str] = None
+        self.run_id: Optional[str] = None
+        self.request_id: Optional[str] = None
+
+    async def decide(
+        self,
+        *,
+        purpose: str,
+        state: Dict[str, Any],
+        questions: Dict[str, Dict[str, str]],
+        timeout_seconds: float = 8.0,
+        mock: Optional[bool] = None,
+    ) -> Optional[Dict[str, float]]:
+        settings = get_settings()
+        is_mock = (settings.mock_providers if self.mock is None else self.mock) if mock is None else mock
+        if is_mock or not self.model or not self.api_key or not self.endpoint or not questions:
+            return None
+
+        serialized_state = json.dumps(state, ensure_ascii=False)
+        if len(serialized_state) > 4500:
+            state = {"question": str(state.get("question", ""))[:1200], "paper_title": str(state.get("paper_title", ""))[:200]}
+
+        body = {
+            "model": self.model,
+            "state": state,
+            "questions": questions,
+        }
+        started = time.monotonic()
+        timeout = httpx.Timeout(timeout_seconds, connect=3.0, pool=settings.capacity.provider_pool_timeout_seconds)
+        try:
+            async with _provider_http_client(timeout) as client:
+                response = await client.post(
+                    self.endpoint,
+                    json=body,
+                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    timeout=timeout,
+                )
+                response.raise_for_status()
+                data = response.json()
+            latency_ms = (time.monotonic() - started) * 1000.0
+            answers = data.get("answers") or {}
+            probabilities: Dict[str, float] = {}
+            for name in questions:
+                ans = answers.get(name) or {}
+                prob = ans.get("noul")
+                if ans.get("type") != "noul" or not isinstance(prob, (int, float)) or not np.isfinite(prob) or not 0.0 <= float(prob) <= 1.0:
+                    raise ValueError(f"Malformed decider probability for {name}")
+                probabilities[name] = float(prob)
+
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+            in_tok = max(0, int(usage.get("input_tokens") or 0))
+            out_tok = max(0, int(usage.get("output_tokens") or 0))
+            cached_tok = max(0, int(((usage.get("input_tokens_details") or {}).get("cached_tokens")) or 0))
+            raw_cost = usage.get("cost")
+            reported_cost = float(raw_cost) if isinstance(raw_cost, (int, float)) and np.isfinite(raw_cost) and raw_cost >= 0 else None
+            if self.owner_id:
+                from backend.app.telemetry.usage import record_usage
+                record_usage(
+                    owner_id=self.owner_id,
+                    run_id=self.run_id,
+                    request_id=self.request_id or self.run_id,
+                    operation="decision",
+                    provider="decision",
+                    model=self.model,
+                    returned_model=data.get("model"),
+                    provider_endpoint=self.endpoint,
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    cached_tokens=cached_tok,
+                    latency_ms=latency_ms,
+                    cost_usd=reported_cost,
+                    auto_price=(reported_cost is None),
+                    usage_is_estimated=(in_tok == 0),
+                    status="success",
+                )
+            return probabilities
+        except Exception as err:
+            latency_ms = (time.monotonic() - started) * 1000.0
+            if self.owner_id:
+                try:
+                    from backend.app.telemetry.usage import record_usage
+                    record_usage(
+                        owner_id=self.owner_id,
+                        run_id=self.run_id,
+                        request_id=self.request_id or self.run_id,
+                        operation="decision",
+                        provider="decision",
+                        model=self.model,
+                        provider_endpoint=self.endpoint,
+                        input_tokens=0,
+                        output_tokens=0,
+                        latency_ms=latency_ms,
+                        status="failed",
+                        error_type=type(err).__name__,
+                    )
+                except Exception:
+                    pass
+            return None

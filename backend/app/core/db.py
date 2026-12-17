@@ -89,6 +89,22 @@ def _turnstile_tokens_migration(conn):
     """)
 
 
+
+def _stem_migration(conn):
+    from backend.app.research_metadata.store import migrate
+    migrate(conn)
+
+
+def _feed_migration(conn):
+    from backend.app.research_metadata.feed import migrate
+    migrate(conn)
+
+
+def _progress_migration(conn):
+    from backend.app.research_metadata.library import migrate_progress
+    migrate_progress(conn)
+
+
 _MIGRATIONS = (
     ('phase1_artifacts_v1', _artifact_migration),
     ('phase2_credits_v1', _credit_migration),
@@ -103,6 +119,9 @@ _MIGRATIONS = (
     ('phase10_research_memory_v1', _research_memory_migration),
     ('phase11_conversation_titles_v1', _conversation_title_migration),
     ('phase12_turnstile_tokens_v1', _turnstile_tokens_migration),
+    ('phase15_stem_v1', _stem_migration),
+    ('phase16_research_feed_v1', _feed_migration),
+    ('phase17_edition_progress_v1', _progress_migration),
 )
 
 _DATA_TABLES = (

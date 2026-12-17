@@ -11,6 +11,7 @@ matching vectors are stored.
 """
 
 import asyncio
+from backend.app import policy
 import hashlib
 import json
 import re
@@ -63,30 +64,120 @@ def validate_paper_limits(paper_req: PaperIngestRequest) -> None:
         )
 
 
-async def _verified_public_source(paper_req):
+async def _verified_public_source(paper_req, content_hash: str | None = None):
     # Only the server parser's exact edition can enter the shared namespace.
     # Client DOM parsers still work, with owner-private artifacts.
-    if (paper_req.parser_version not in {"web-html-1.1", "web-html-1.2"} or
+    from backend.app.catalog_reader import PARSER_VERSION, get_reader
+    if (paper_req.parser_version not in {"web-html-1.1", "web-html-1.2", PARSER_VERSION} or
             not re.fullmatch(r'v[1-9]\d*',paper_req.version) or get_settings().mock_providers):
         return None
-    from backend.app.catalog_reader import get_reader
     try:
         reader = await get_reader(paper_req.arxiv_id + paper_req.version)
     except (HTTPException, OSError, ValueError):
         return None
+    expected_hash = content_hash or await asyncio.to_thread(compute_content_hash, paper_req)
+    reader_hash = await asyncio.to_thread(compute_content_hash, reader.ingest)
     return reader if (reader.paper.id == paper_req.arxiv_id + paper_req.version and
                       reader.ingest.arxiv_id == paper_req.arxiv_id and reader.ingest.version == paper_req.version and
-                      compute_content_hash(reader.ingest) == compute_content_hash(paper_req)) else None
+                      reader_hash == expected_hash) else None
+
+
+@policy.worker()
+async def _warm_paper_vectors_bg(paper_id: str, owner_id: str) -> None:
+    """Pre-warm dense passage vectors in the background while the user reads the paper.
+
+    Uses the exact same singleflight key as retrieve_hybrid so an immediate question
+    shares the in-flight embedding work with zero duplicate API calls or billing.
+    """
+    try:
+        policy.owned(paper_id, owner_id, "embed", "external")
+    except HTTPException:
+        return
+    try:
+        settings = get_settings()
+        if (
+            settings.mock_providers
+            or settings.retrieval.default_mode not in {"B2", "B3", "B4"}
+            or not (settings.api_key or settings.retrieval_api_key)
+        ):
+            return
+        from backend.app.cache.paper_store import (
+            get_paper_chunks,
+            get_paper_vectors,
+            store_paper_vectors,
+            vector_flight_key,
+        )
+        from backend.app.cache.runtime import singleflight
+        from backend.app.providers.client import RetrievalClient
+
+        model_id = settings.retrieval.embedding_model
+        key = await asyncio.to_thread(vector_flight_key, paper_id, owner_id, model_id)
+
+        async def _build():
+            chunks = await asyncio.to_thread(get_paper_chunks, paper_id, owner_id)
+            if not chunks:
+                return None
+            stored = dict(await asyncio.to_thread(get_paper_vectors, paper_id, owner_id, model_id=model_id))
+            missing = [c for c in chunks if c.passage_id not in stored]
+            if not missing:
+                return stored
+            client = RetrievalClient()
+            client.owner_id = owner_id
+            client.request_id = f"warm-{paper_id}"
+            embedded = await client.get_embeddings([c.text for c in missing], prefix="passage: ")
+            if len(embedded) != len(missing):
+                return stored or None
+            new_vectors = {c.passage_id: v for c, v in zip(missing, embedded)}
+            await asyncio.to_thread(store_paper_vectors, paper_id, owner_id, new_vectors, model_id=model_id)
+            return {**stored, **new_vectors}
+
+        await singleflight(key, _build)
+    except Exception:
+        # Background warm-up is strictly best-effort and must never disrupt ingestion.
+        return
+
+
+def _existing_ready_paper(paper_req: PaperIngestRequest, owner_id: str, content_hash: str) -> PaperIngestResponse | None:
+    existing_paper_id = find_existing_paper(
+        owner_id=owner_id,
+        arxiv_id=paper_req.arxiv_id,
+        version=paper_req.version,
+        content_hash=content_hash,
+    )
+    existing_status = get_paper_status(existing_paper_id, owner_id) if existing_paper_id else None
+    if existing_status and existing_status.lexical_ready:
+        return PaperIngestResponse(
+            paper_id=existing_paper_id,
+            index_status="ready",
+            lexical_ready=True,
+            semantic_ready=existing_status.semantic_ready,
+            content_hash=content_hash,
+        )
+    return None
 
 
 async def ingest_paper(paper_req: PaperIngestRequest, owner_id: str) -> PaperIngestResponse:
     from backend.app.cache.runtime import singleflight
     validate_paper_limits(paper_req)
-    content_hash = compute_content_hash(paper_req)
+    policy.require(paper_req.arxiv_id + paper_req.version, "parse", "cache", "index")
+    content_hash = await asyncio.to_thread(compute_content_hash, paper_req)
     async def build():
-        source = await _verified_public_source(paper_req)
-        return await asyncio.to_thread(_ingest_paper,paper_req,owner_id,content_hash,source)
-    return await singleflight((get_settings().db_path,"ingest",owner_id,content_hash),build)
+        existing = await asyncio.to_thread(_existing_ready_paper, paper_req, owner_id, content_hash)
+        if existing is not None:
+            return existing
+        source = await _verified_public_source(paper_req, content_hash)
+        return await asyncio.to_thread(_ingest_paper, paper_req, owner_id, content_hash, source)
+    response = await singleflight((get_settings().db_path,"ingest",owner_id,content_hash),build)
+    settings = get_settings()
+    if (
+        response.lexical_ready
+        and not response.semantic_ready
+        and not settings.mock_providers
+        and settings.retrieval.default_mode in {"B2", "B3", "B4"}
+        and (settings.api_key or settings.retrieval_api_key)
+    ):
+        asyncio.create_task(_warm_paper_vectors_bg(response.paper_id, owner_id))
+    return response
 
 
 def _ingest_paper(paper_req,owner_id,content_hash,source):

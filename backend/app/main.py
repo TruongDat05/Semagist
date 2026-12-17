@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from backend.app.core.config import get_settings, is_allowed_host, is_trusted_proxy
 from backend.app.core.db import get_connection, init_db
-from backend.app.routes import session, papers, retrieve, agent, account, accounts, annotations, auth, catalog, admin
+from backend.app.routes import session, papers, retrieve, agent, account, accounts, annotations, auth, catalog, admin, stem
 
 
 class HealthResponse(BaseModel):
@@ -77,11 +77,22 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 logging.getLogger(__name__).exception('Admin reporting snapshot failed')
             await asyncio.sleep(60)
     reporting_worker = asyncio.create_task(admin_reporting_worker())
+    from backend.app.research_metadata.prewarm import prewarm_enabled, prewarm_loop
+    from backend.app.research_metadata.arxiv_sync import sync_loop
+    from backend.app.research_metadata.local_index import _enabled_flag
+    metadata_worker = None
+    if not settings.mock_providers and _enabled_flag() is True:
+        metadata_worker = asyncio.create_task(sync_loop(), name="arxiv-sync")
+    elif prewarm_enabled():
+        metadata_worker = asyncio.create_task(prewarm_loop(), name="arxiv-prewarm")
     try:
         yield
     finally:
         from backend.app.agent.runs import shutdown_runs
         from backend.app.cache.runtime import shutdown_cache
+        if metadata_worker is not None:
+            metadata_worker.cancel()
+            await asyncio.gather(metadata_worker, return_exceptions=True)
         await shutdown_runs()
         reporting_worker.cancel()
         await asyncio.gather(reporting_worker, return_exceptions=True)
@@ -131,8 +142,10 @@ app.add_middleware(
 _SENSITIVE_VALIDATION_FIELDS = frozenset({
     "password", "current_password", "new_password", "confirm_password",
     "token", "reset_token", "code", "otp", "secret", "api_key", "key",
+    "images", "data_url",
 })
 _SENSITIVE_VALIDATION_PREFIXES = (
+    "/api/v1/agent/",
     "/api/v1/auth/", "/api/v1/account", "/api/v1/admin/", "/api/v1/payments/", "/api/v1/credits/",
 )
 
@@ -291,6 +304,7 @@ app.include_router(annotations.router, prefix="/api/v1")
 app.include_router(accounts.router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(catalog.router, prefix="/api/v1")
+app.include_router(stem.router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1")
 from backend.app.routes import credits, operations, notebooks, payments
 app.include_router(credits.router, prefix="/api/v1")

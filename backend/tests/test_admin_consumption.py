@@ -12,7 +12,7 @@ from backend.app.telemetry.usage import record_usage
 
 
 def test_current_reference_scope_preserves_history_and_matches_exports(monkeypatch):
-    monkeypatch.setenv("API_URL", "https://mkp-api.referencecloud.com")
+    monkeypatch.setenv("API_URL", "https://reference-provider.example.test")
     get_settings.cache_clear()
     monkeypatch.setitem(app.dependency_overrides, require_admin,
                         lambda: {"account_id": "admin", "email": "admin@semagist.test", "role": "admin"})
@@ -22,11 +22,11 @@ def test_current_reference_scope_preserves_history_and_matches_exports(monkeypat
         ("reference", "embedding-model", "embedding", 20, 0.001),
         ("default", "embedding-model", "embedding", 30, 0.001),
         ("gateway", "chat-model", "chat", 900, None),
-        ("gemini", "ag/gemini-3.8-flash-high", "chat", 500, None),
+        ("alternate", "example/alternate-chat", "chat", 500, None),
     ]:
         record_usage(owner_id="researcher", provider=provider, model=model,
                      operation=operation, input_tokens=tokens, cost_usd=cost,
-                     provider_endpoint='https://mkp-api.referencecloud.com' if provider=='default' else None)
+                     provider_endpoint='https://reference-provider.example.test' if provider=='default' else None)
     record_usage(owner_id='researcher',provider='default',model='chat-model',operation='chat',input_tokens=25)
     client = TestClient(app)
     response = client.get("/api/v1/admin/overview?range=7d")

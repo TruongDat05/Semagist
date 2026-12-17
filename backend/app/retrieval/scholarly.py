@@ -1,6 +1,6 @@
 """External scholarly literature retrieval client for Semagist.
 
-Queries arXiv and Semantic Scholar APIs to retrieve relevant research papers,
+Queries approved scholarly APIs to retrieve relevant research papers,
 extract titles, authors, abstracts, URLs, and convert them to EvidenceItems.
 
 Includes a bounded live-result cache. Fixtures are available only in explicit
@@ -103,6 +103,27 @@ def parse_arxiv_search(body):
     return [paper for paper in papers if paper.title and paper.abstract]
 
 
+async def _indexed_papers(query, limit, *, title_only=False):
+    from backend.app.research_metadata.schemas import CODES
+    from backend.app.research_metadata.scope import equivalent_codes, supported_codes
+    from backend.app.research_metadata.sources import local_arxiv_search
+
+    hits = await local_arxiv_search(query, mode="ti" if title_only else "all", size=limit)
+    if hits is None:
+        return None
+    if not hits and not CODES <= equivalent_codes(supported_codes()):
+        return None
+    papers = []
+    for item in hits:
+        year = (item.published or "")[:4]
+        papers.append(ScholarlyPaper(
+            paper_id="arxiv:" + item.version.external_id, title=item.title, authors=item.authors,
+            abstract=item.abstract or "", year=int(year) if year.isdigit() else None,
+            url=item.version.source_link.url, source=item.record.source,
+        ))
+    return papers
+
+
 async def lookup_scholarly_paper(target):
     """Resolve an explicit title, short title, or arXiv ID to a real record."""
     identifier = re.search(r'(?<![\w.])'+_ARXIV_ID.pattern+r'(?![\w.])', re.sub(r'10\.48550/arxiv\.', '', target, flags=re.I))
@@ -112,6 +133,9 @@ async def lookup_scholarly_paper(target):
         return next((paper for paper in OFFLINE_FIXTURE_PAPERS if title_matches(target, paper.title)), None)
     from backend.app.catalog import fetch_document, matches_requested_id
     if identifier:
+        indexed = await _indexed_papers(identifier[0], 1)
+        if indexed:
+            return indexed[0]
         from bs4 import BeautifulSoup
         url = 'https://arxiv.org/abs/'+identifier[0]
         document = await fetch_document(url, ttl=86400)
@@ -129,20 +153,31 @@ async def lookup_scholarly_paper(target):
     doi = re.search(r'\b10\.\d{4,9}/[-._;()/:A-Z0-9]+', target, re.I)
     if doi:
         return await lookup_crossref(doi[0].rstrip('.,;'))
-    doc = await fetch_document('https://arxiv.org/search/', {'query':target,'searchtype':'title','abstracts':'show','order':''})
-    matches = [paper for paper in parse_arxiv_search(doc.body) if title_matches(target, paper.title)]
+    terms = " ".join(re.findall(r"[\w.+-]+", target)[:24])
+    if not terms:
+        return None
+    papers = await _indexed_papers(target, 10, title_only=True)
+    if papers is None:
+        doc = await fetch_document("https://export.arxiv.org/api/query", {"search_query": f'ti:"{terms}"', "max_results": 10})
+        papers = parse_arxiv_atom(doc.body)
+    matches = [paper for paper in papers if title_matches(target, paper.title)]
     # A short model name can name multiple unrelated publications. Leave it
     # unresolved rather than attributing claims to the first search result.
     return matches[0] if len(matches) == 1 else None
 
 
 async def lookup_crossref(doi):
+    import json
+    import os
     from urllib.parse import quote
     from bs4 import BeautifulSoup
-    async with httpx.AsyncClient(timeout=6, follow_redirects=False) as client:
-        response = await client.get('https://api.crossref.org/works/'+quote(doi, safe=''))
-        response.raise_for_status()
-        record = response.json().get('message', {})
+    from backend.app.research_metadata import sources
+    # Abstract use requires separate clearance beyond bibliographic metadata.
+    if "crossref" not in sources.providers() or not sources.enabled("CROSSREF_ABSTRACT_AI"):
+        return None
+    raw = await sources.request("crossref", "https://api.crossref.org/works/"+quote(doi,safe=""),
+                                {"mailto":os.environ["CROSSREF_MAILTO"]})
+    record = json.loads(raw).get("message", {})
     if record.get('DOI','').casefold() != doi.casefold() or not record.get('title'):
         return None
     abstract = BeautifulSoup(record.get('abstract') or '', 'html.parser').get_text(' ', strip=True)
@@ -335,6 +370,10 @@ async def search_external_scholarly(
     if is_mock:
         return _filter_mock_papers(clean_query, bounded_limit)
 
+    indexed = await _indexed_papers(clean_query, bounded_limit, title_only=title_only)
+    if indexed is not None:
+        return indexed
+
     cache_key = f"{clean_query.lower()}:{bounded_limit}:{title_only}"
     cached = _SCHOLARLY_CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] < 900:
@@ -377,42 +416,7 @@ async def search_external_scholarly(
         (log.debug if already_backing_off else log.warning)(
             'arXiv scholarly search failed; trying alternate sources: %s: %s', type(error).__name__, error)
 
-    # The official search remains usable when the export API is unavailable.
-    # Reuse its existing parser, pacing and document cache rather than dropping
-    # the entire arXiv discovery branch on an API-only outage.
-    try:
-        from backend.app.catalog import fetch_document
-        doc = await asyncio.wait_for(fetch_document('https://arxiv.org/search/', {
-            'query':clean_query, 'searchtype':'title' if title_only else 'all',
-            'abstracts':'show', 'order':'', 'size':50}), min(remaining(), timeout_seconds / 3))
-        papers = parse_arxiv_search(doc.body)
-        if papers:
-            if not title_only:
-                from backend.app.retrieval.bm25 import LuceneBM25, tokenize_text
-                corpus = [tokenize_text(p.title+' '+p.title+' '+p.abstract) for p in papers]
-                scores = LuceneBM25(corpus).get_scores(tokenize_text(clean_query))
-                papers = [papers[i] for i in sorted(range(len(papers)),key=lambda i:scores[i],reverse=True) if scores[i]>0]
-            return _cache_results(cache_key, papers[:bounded_limit])
-    except Exception:
-        pass
-
-    # Secondary fallback: Semantic Scholar API
-    try:
-        ss_url = "https://api.semanticscholar.org/graph/v1/paper/search"
-        params = {
-            "query": clean_query,
-            "limit": bounded_limit,
-            "fields": "title,authors,abstract,year,url,externalIds",
-        }
-        async with httpx.AsyncClient(timeout=remaining(), follow_redirects=True) as client:
-            resp = await asyncio.wait_for(client.get(ss_url, params=params), remaining())
-            if resp.status_code == 200:
-                ss_papers = parse_semantic_scholar(resp.json())
-                if ss_papers:
-                    return _cache_results(cache_key, ss_papers[:bounded_limit])
-    except Exception:
-        pass
-
+    # No automated website searches or unapproved commercial fallbacks.
     return []
 
 
@@ -526,30 +530,21 @@ async def search_openalex_works(
     clean_query = " ".join(query.split())
     if not clean_query or get_settings().mock_providers:
         return []
-    cache_key = f"oa:{clean_query.lower()}:{max_results}"
-    cached = _OPENALEX_CACHE.get(cache_key)
-    if cached and time.monotonic() - cached[0] < 900:
-        return cached[1]
+    import json
+    import os
+    from backend.app.research_metadata import sources
+    if "openalex" not in sources.providers() or not sources.enabled("OPENALEX_ABSTRACT_AI"):
+        return []
     try:
-        async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=True) as client:
-            resp = await client.get(
-                "https://api.openalex.org/works",
-                params={
-                    "search": clean_query,
-                    "per-page": max(1, min(int(max_results), 10)),
-                    "sort": "relevance_score:desc",
-                    "select": "id,doi,title,publication_year,cited_by_count,authorships,abstract_inverted_index,ids,locations",
-                },
-                headers={"User-Agent": "Semagist/0.2 (research assistant)"},
-            )
-            if resp.status_code != 200:
-                return []
-            works = parse_openalex_works(resp.json())
-            if works:
-                if len(_OPENALEX_CACHE) >= 128:
-                    _OPENALEX_CACHE.pop(next(iter(_OPENALEX_CACHE)))
-                _OPENALEX_CACHE[cache_key] = (time.monotonic(), works)  # type: ignore[assignment]
-            return works
+        params = {
+            "search": clean_query,
+            "per-page": max(1, min(int(max_results), 10)),
+            "sort": "relevance_score:desc",
+            "select": "id,doi,title,publication_year,cited_by_count,authorships,abstract_inverted_index,ids,locations",
+            "api_key": os.environ["OPENALEX_API_KEY"],
+        }
+        raw = await asyncio.wait_for(sources.request("openalex", "https://api.openalex.org/works", params), timeout_seconds)
+        return parse_openalex_works(json.loads(raw))
     except Exception:
         return []
 
@@ -630,6 +625,13 @@ async def resolve_primary_paper(
                 score += 2.6
             else:
                 score += 1.0
+            # A method may be introduced only in the abstract. Prefer attribution
+            # to the authors over a frequently cited survey mentioning it.
+            if re.search(r'\b(?:we (?:introduce|propose|present|develop)|called|we call)\b'
+                         r'[^.!?]{0,100}\b' + re.escape(clean_target) + r'\b', paper.abstract, re.I):
+                score += 3.0
+            if re.search(r'\b(?:survey|review|taxonomy)\b', paper.title, re.I) and not in_title:
+                score -= 4.0
             score += 0.7 * min(4, overlap)
             score += 0.45 * math.log1p(max(0, citations))
             if paper.paper_id.startswith("arxiv:"):

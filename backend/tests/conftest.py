@@ -7,6 +7,9 @@ from backend.app.cache import paper_store
 from backend.app import catalog_reader
 
 
+TEST_ADMIN_EMAIL = "admin@example.test"
+
+
 @pytest.fixture(autouse=True)
 def clean_test_db(tmp_path, monkeypatch):
     """Ensure every test runs against a clean, isolated SQLite database."""
@@ -26,6 +29,7 @@ def clean_test_db(tmp_path, monkeypatch):
     monkeypatch.setenv("CHAT_MODEL", "chat-model")
     monkeypatch.setenv("EMBEDDING_MODEL", "embedding-model")
     monkeypatch.setenv("RERANKER_MODEL", "reranker-model")
+    monkeypatch.setenv("ADMIN_EMAIL", TEST_ADMIN_EMAIL)
     monkeypatch.setenv("AUTH_REQUIRED", "false")  # Legacy isolated fixtures; production defaults require verified accounts.
     monkeypatch.setenv("DAILY_AGENT_TURNS", "5")
     monkeypatch.setenv("DAILY_NEW_INDEXES", "5")
@@ -46,6 +50,18 @@ def clean_test_db(tmp_path, monkeypatch):
         monkeypatch.setenv(env_key, '')
     monkeypatch.setenv('AUTH_PUBLIC_BASE_URL','http://localhost:8000')
 
+    for name in (
+        "VISION_API_URL", "VISION_API_KEY", "DECISION_API_URL", "DECISION_API_KEY",
+        "RETRIEVAL_API_URL", "RETRIEVAL_API_KEY", "DECISION_MODEL", "DEEP_CHAT_MODEL",
+        "SEMAGIST_STEM", "SEMAGIST_ARXIV_WORKSPACE_ACCESS", "SEMAGIST_STEM_CC_READER",
+        "SEMAGIST_OPENALEX", "SEMAGIST_CROSSREF", "OPENALEX_API_KEY", "CROSSREF_MAILTO",
+        "ARXIV_LOCAL_INDEX_PATH", "ARXIV_LOCAL_INDEX_ENABLED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    env_file = tmp_path / "empty.env"
+    env_file.touch()
+    monkeypatch.setenv("SEMAGIST_ENV_FILE", str(env_file))
+    monkeypatch.setenv("SEMAGIST_PDF_CACHE_DIR", str(tmp_path / "pdf_cache"))
     # Clear settings cache so get_settings() picks up new DB_PATH
     get_settings.cache_clear()
 
@@ -73,3 +89,27 @@ def clean_test_db(tmp_path, monkeypatch):
     paper_store._vectors_cache.clear()
     catalog_reader._reader_cache.clear()
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def licensed_synthetic_papers(request, monkeypatch):
+    """Existing pipeline suites use synthetic papers licensed for every test action.
+
+    Scope the mock to these suites, never to production code or policy tests.
+    New tests exercise unknown permissions by default.
+    """
+    if request.path.stem not in {
+        "test_agenthop_v1", "test_benchmark_pipelines_and_runner", "test_evaluation", "test_offline_boundaries",
+        "test_multilingual_answers", "test_account_memory", "test_agent_runs", "test_artifact_cache", "test_brd_behavior",
+        "test_retrieval", "test_harness_observability", "test_confirmed_regressions", "test_research_providers", "test_capacity", "test_chat_experience", "test_conversation_titles",
+        "test_d1_balanced_integration", "test_image_chat", "test_paper_routes",
+        "test_provider_and_paper_links", "test_reader_cache", "test_research_boundaries",
+        "test_research_memory_upgrade", "test_research_workspace", "test_response_progress",
+        "test_review_fixes", "test_runtime_controls", "test_scholarly", "test_security_remediation",
+        "test_self_healing", "test_speed_and_legal_routes", "test_paper_figures",
+    }:
+        return
+    from backend.app import policy
+    monkeypatch.setattr(policy, "observation", lambda edition, action: {
+        "outcome": "allow", "evidence": "https://fixture.test/license", "expires": 4102444800,
+    })

@@ -4,7 +4,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app.core.admin_bootstrap import DEFAULT_ADMIN_EMAIL, bootstrap_super_admin
+from backend.app.core.admin_bootstrap import bootstrap_super_admin
+from backend.tests.conftest import TEST_ADMIN_EMAIL
 from backend.app.core.config import get_settings
 from backend.app.core.db import get_connection, transaction
 from backend.app.core.limits import check_budget_or_raise
@@ -110,18 +111,18 @@ def test_super_admin_bootstrap_argon2id_first_login_and_rbac(monkeypatch, mailbo
 
     first = bootstrap_super_admin()
     assert first["status"] == "created"
-    assert first["email"] == DEFAULT_ADMIN_EMAIL
+    assert first["email"] == TEST_ADMIN_EMAIL
     assert first["role"] == "super_admin"
     assert first["must_change_password"] is True
 
     # Verify Argon2id password hash in DB, never plaintext
-    row = get_connection().execute("SELECT account_id, password_hash FROM accounts WHERE email=?", (DEFAULT_ADMIN_EMAIL,)).fetchone()
+    row = get_connection().execute("SELECT account_id, password_hash FROM accounts WHERE email=?", (TEST_ADMIN_EMAIL,)).fetchone()
     assert row["password_hash"].startswith("$argon2id$")
 
     # Idempotent re-run preserves existing password hash
     second = bootstrap_super_admin()
     assert second["status"] == "already_exists"
-    row2 = get_connection().execute("SELECT password_hash FROM accounts WHERE email=?", (DEFAULT_ADMIN_EMAIL,)).fetchone()
+    row2 = get_connection().execute("SELECT password_hash FROM accounts WHERE email=?", (TEST_ADMIN_EMAIL,)).fetchone()
     assert row2["password_hash"] == row["password_hash"]
 
     client = TestClient(app)
@@ -129,7 +130,7 @@ def test_super_admin_bootstrap_argon2id_first_login_and_rbac(monkeypatch, mailbo
     # First login flags must_change_password and blocks workspace/admin access until rotated
     login = client.post(
         "/api/v1/auth/login",
-        json={"email": DEFAULT_ADMIN_EMAIL, "password": "SuperAdminInit!2026"},
+        json={"email": TEST_ADMIN_EMAIL, "password": "SuperAdminInit!2026"},
     )
     assert login.status_code == 200, login.text
     admin_token = login.json()["token"]
@@ -209,7 +210,7 @@ def test_user_suspension_session_revocation_and_unverified_resend(monkeypatch, m
     bootstrap_super_admin()
     client = TestClient(app)
 
-    admin_login = client.post("/api/v1/auth/login", json={"email": DEFAULT_ADMIN_EMAIL, "password": "SuperAdminInit!2026"}).json()
+    admin_login = client.post("/api/v1/auth/login", json={"email": TEST_ADMIN_EMAIL, "password": "SuperAdminInit!2026"}).json()
     rotated = client.post(
         "/api/v1/auth/change-password",
         headers={"Authorization": f"Bearer {admin_login['token']}"},
@@ -275,7 +276,7 @@ async def test_usage_cost_pricing_snapshots_idempotency_and_provider_tracking(mo
     bootstrap_super_admin()
     client = TestClient(app)
 
-    admin_login = client.post("/api/v1/auth/login", json={"email": DEFAULT_ADMIN_EMAIL, "password": "SuperAdminInit!2026"}).json()
+    admin_login = client.post("/api/v1/auth/login", json={"email": TEST_ADMIN_EMAIL, "password": "SuperAdminInit!2026"}).json()
     admin_token = client.post(
         "/api/v1/auth/change-password",
         headers={"Authorization": f"Bearer {admin_login['token']}"},

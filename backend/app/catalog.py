@@ -1,6 +1,6 @@
 """Live, paginated arXiv discovery. Only source-advertised HTML editions qualify.
 
-Metadata comes from the official Atom API; HTML availability comes from official
+Metadata comes from the scoped local index or Atom API. HTML availability comes from official
 listing/abstract links. No synthetic papers or third-party discovery fallback.
 The bounded SQLite cache survives restart and is separate from owner data.
 """
@@ -11,9 +11,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone, timedelta
 import hashlib
 import json
+import random
 import re
 import time
 import unicodedata
+import zlib
 from typing import Awaitable, Callable, Literal
 from urllib.parse import urljoin, urlsplit
 from weakref import WeakKeyDictionary
@@ -27,7 +29,7 @@ from pydantic import BaseModel, Field
 from backend.app.core.db import get_connection, transaction
 from backend.app.core.http import http_session, pooled_http, retain_session, release_session
 from backend.app.retrieval import scholarly
-from backend.app.retrieval.arxiv_gateway import gateway, canonical_key
+from backend.app.retrieval.arxiv_gateway import gateway, canonical_key, unpack_document
 
 ARXIV = "https://arxiv.org"
 ATOM = "{http://www.w3.org/2005/Atom}"
@@ -80,6 +82,13 @@ class CatalogPaper(BaseModel):
     abstract_url: str
 
 
+class HtmlCheckSummary(BaseModel):
+    verified_count: int = 0
+    unavailable_count: int = 0
+    failed_count: int = 0
+    failed_ids: list[str] = Field(default_factory=list)
+
+
 class CatalogPage(BaseModel):
     papers: list[CatalogPaper]
     next_cursor: str | None
@@ -90,6 +99,18 @@ class CatalogPage(BaseModel):
     fetched_at: str
     cache_status: Literal["live", "cached", "stale"]
     warnings: list[str] = Field(default_factory=list)
+    html_checks: HtmlCheckSummary = Field(default_factory=HtmlCheckSummary)
+
+
+class RecheckResponse(BaseModel):
+    papers: list[CatalogPaper] = Field(default_factory=list)
+    unavailable_ids: list[str] = Field(default_factory=list)
+    failed_ids: list[str] = Field(default_factory=list)
+    checked_at: str
+
+
+_ABS_META_RE = re.compile(r'<meta\b[^>]*\bname=["\']citation_arxiv_id["\']', re.I)
+_HTML_ARTICLE_RE = re.compile(r'<[a-z0-9]+\b[^>]*\bclass=["\'][^"\']*\bltx_document\b', re.I)
 
 
 def validate_id(paper_id: str) -> str:
@@ -118,7 +139,7 @@ def official_html_link(href: str, paper_id: str) -> str | None:
     return f"{ARXIV}/html/{target}"
 
 
-def parse_atom(body: str) -> tuple[list[CatalogPaper], int]:
+def parse_atom(body: str, *, metadata: bool = False) -> tuple[list[CatalogPaper], int]:
     try:
         root = ET.fromstring(body)
         if root.tag != ATOM + "feed":
@@ -136,9 +157,11 @@ def parse_atom(body: str) -> tuple[list[CatalogPaper], int]:
         categories = [c.get("term", "") for c in entry.findall(ATOM + "category")]
         primary = entry.find(AX + "primary_category")
         # A non-CS cross-list is allowed only when a supported category is present.
-        if not CATEGORY_IDS.intersection(categories):
+        if not metadata and not CATEGORY_IDS.intersection(categories):
             continue
         title = " ".join((entry.findtext(ATOM + "title") or "").split())
+        if metadata and (not title or not categories):
+            raise ValueError("invalid_entry")
         if not title:
             continue
         papers.append(CatalogPaper(
@@ -183,6 +206,9 @@ def _cache_read(key: str):
     conn.execute("CREATE TABLE IF NOT EXISTS arxiv_catalog_cache "
                  "(cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at REAL NOT NULL)")
     local = conn.execute("SELECT payload, fetched_at FROM arxiv_catalog_cache WHERE cache_key=?", (key,)).fetchone()
+    if local and isinstance(local["payload"], bytes):
+        body = unpack_document(local["payload"])
+        return {"payload": body, "fetched_at": local["fetched_at"]} if body is not None else None
     shared = gateway().cached(key)
     if shared and (not local or shared['fetched_at'] > local['fetched_at']):
         return shared
@@ -194,12 +220,16 @@ def _cache_read(key: str):
 def _cache_write(key: str, body: str, fetched_at: float | None = None) -> None:
     _cache_read(key)  # Initialise the separate cache on both read and write paths.
     gateway().store(key, body, fetched_at or time.time())
+    from backend.app.retrieval.arxiv_gateway import _metadata_limits
+    max_entries, max_bytes = _metadata_limits()
+    payload = zlib.compress(body.encode(), level=3) if urlsplit(key).path.startswith("/html/") else body
     with transaction() as conn:
-        conn.execute("INSERT OR REPLACE INTO arxiv_catalog_cache VALUES (?, ?, ?)", (key, body, fetched_at or time.time()))
+        conn.execute("INSERT OR REPLACE INTO arxiv_catalog_cache VALUES (?, ?, ?)", (key, payload, fetched_at or time.time()))
         conn.execute("DELETE FROM arxiv_catalog_cache WHERE cache_key IN "
-                     "(SELECT cache_key FROM arxiv_catalog_cache ORDER BY fetched_at DESC LIMIT -1 OFFSET 1024)")
+                     "(SELECT cache_key FROM arxiv_catalog_cache ORDER BY fetched_at DESC LIMIT -1 OFFSET ?)",
+                     (max_entries,))
         # ponytail: bounded local cache; use a shared cache/limiter before adding workers.
-        while conn.execute("SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) FROM arxiv_catalog_cache").fetchone()[0] > 32 * 1024 * 1024:
+        while conn.execute("SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) FROM arxiv_catalog_cache").fetchone()[0] > max_bytes:
             conn.execute("DELETE FROM arxiv_catalog_cache WHERE cache_key="
                          "(SELECT cache_key FROM arxiv_catalog_cache ORDER BY fetched_at LIMIT 1)")
 
@@ -228,6 +258,12 @@ async def _reserve_fetch_slot(lock: asyncio.Lock, last_attr: str, pace: float, k
             await asyncio.sleep(wait)
         setattr(scholarly, last_attr, time.monotonic())
         return None
+
+
+def _check_document_rights(path: str) -> None:
+    if path.startswith(("/html/", "/pdf/")):
+        from backend.app import policy
+        policy.require(path.split("/", 2)[2].removesuffix(".pdf"), "fetch", "cache")
 
 
 async def _fetch_document(url: str, params: dict | None = None, ttl: int = 900) -> Document:
@@ -260,19 +296,22 @@ async def _fetch_document(url: str, params: dict | None = None, ttl: int = 900) 
         from backend.app.core.http import retry_delay
 
         async def _perform_get() -> tuple[str, float | None]:
+            req_timeout = 12.0 if parts.path.startswith("/abs/") else 25.0 if parts.path.startswith("/html/") else 20.0
             async with gateway().slot(key):
                 # A different worker/environment may have filled the public
                 # metadata cache while this request waited in the host queue.
+                _check_document_rights(parts.path)
                 shared = gateway().cached(key)
                 if shared and time.time() - shared['fetched_at'] < ttl:
                     gateway().count(key, 'deduplicated')
                     return shared['payload'], shared['fetched_at']
                 try:
-                    async with asyncio.timeout(30), http_session() as client:
+                    async with asyncio.timeout(req_timeout), http_session() as client:
                         async with client.stream(
                             "GET", key,
                             headers={"User-Agent": "Semagist/0.2 (arXiv research discovery)",
-                                     "Accept": "application/atom+xml,text/html"},
+                                     "Accept": "application/atom+xml,text/html",
+                                     "Accept-Encoding": "gzip, deflate"},
                         ) as response:
                             gateway().response(key, response.status_code, retry_delay(response, 0, maximum=86400))
                             response.raise_for_status()
@@ -318,7 +357,7 @@ async def _fetch_document(url: str, params: dict | None = None, ttl: int = 900) 
                     raise
                 # Release the shared limiter during backoff; cancellation remains
                 # immediate and every retry must reacquire the normal pacing slot.
-                await asyncio.sleep(delay)
+                await asyncio.sleep(delay + random.uniform(0.05, 0.25))
         if not body.strip():
             raise ValueError("Empty source response")
         # Do not cache access challenges or error pages as metadata/HTML negatives.
@@ -335,16 +374,19 @@ async def _fetch_document(url: str, params: dict | None = None, ttl: int = 900) 
             if not (re.search(r'Showing\s+\d', heading) or 'query returned no results' in heading.lower()):
                 raise HTTPException(502, 'arXiv returned an unreadable search response. Please retry.')
         elif parts.path.startswith("/abs/"):
-            if not BeautifulSoup(body, "html.parser").select_one('meta[name="citation_arxiv_id"]'):
+            if not _ABS_META_RE.search(body):
                 raise ValueError("Invalid abstract page")
         elif parts.path.startswith("/html/"):
-            if not BeautifulSoup(body, "html.parser").select_one("article.ltx_document, .ltx_document"):
+            if not _HTML_ARTICLE_RE.search(body):
                 raise ValueError("No HTML article in source response")
         if shared_at is not None:
             return Document(body, shared_at, "cached")
+        _check_document_rights(parts.path)
         _cache_write(key, body)
         return Document(body, time.time(), "live")
     except (httpx.HTTPError, ValueError, HTTPException, TimeoutError) as exc:
+        if isinstance(exc, HTTPException) and exc.status_code == 403:
+            raise
         if cached and time.time() - cached["fetched_at"] < 7 * 86400:
             gateway().count(key, 'stale_served')
             return Document(cached["payload"], cached["fetched_at"], "stale")
@@ -368,6 +410,14 @@ _INFLIGHT: dict[tuple, list] = {}
 
 
 async def fetch_document(url: str, params: dict | None = None, ttl: int = 900) -> Document:
+    if urlsplit(url).netloc not in {"arxiv.org","export.arxiv.org"}:
+        raise ValueError("Only official arXiv endpoints may be fetched")
+    path = urlsplit(url).path
+    if path.startswith("/search"):
+        raise HTTPException(503, "Website search is unavailable. Retry the API later.")
+    _check_document_rights(path)
+    if not (path == "/api/query" or path.startswith(("/abs/", "/list/", "/html/", "/pdf/"))):
+        raise HTTPException(403, "unsupported_source")
     key = (asyncio.get_running_loop(), canonical_key(str(httpx.URL(url, params=params))), ttl)
     entry = _INFLIGHT.get(key)
     if entry is None:
@@ -377,7 +427,9 @@ async def fetch_document(url: str, params: dict | None = None, ttl: int = 900) -
         gateway().count(str(httpx.URL(url, params=params)), 'deduplicated')
     entry[1] += 1
     try:
-        return await asyncio.shield(entry[0])
+        result = await asyncio.shield(entry[0])
+        _check_document_rights(path)
+        return result
     finally:
         entry[1] -= 1
         if not entry[1]:
@@ -836,7 +888,7 @@ async def _discover_uncached(q: str, fields: list[str], sort: str, date_from: da
     async def emit(event: dict):
         if progress is not None:
             await progress(event)
-    await emit({"type": "progress", "phase": "metadata", "message": "Requesting official arXiv metadata"})
+    await emit({"type": "progress", "phase": "metadata", "message": "Searching arXiv metadata"})
     direct_id = identifier_query(q)
     fetch_size = min(max(page_size * 2, 24), 30) if (q.strip() and sort == "relevance" and not direct_id) else page_size
     params = {
@@ -864,54 +916,39 @@ async def _discover_uncached(q: str, fields: list[str], sort: str, date_from: da
         enriched_exact = batch.get('enriched_exact', False)
         documents = [Document('', batch['source_fetched_at'], 'stale' if batch['stale'] else 'cached')]
     else:
-        stale_atom = None
-        try:
-            if state.get('transport') == 'html':
-                raise HTTPException(503, 'Continue the pinned official HTML search cursor.')
-            # arXiv publishes API updates on a daily cycle. The query binds the
-            # UTC date; cache metadata for six hours without relabelling its timestamp.
-            doc = await fetch_document("https://export.arxiv.org/api/query", params, ttl=gateway().policy().metadata_ttl_seconds)
-            if doc.state == 'stale' and not cursor:
-                # An expired Atom response is a fallback, not evidence that every
-                # official source is down. Try current HTML metadata first.
-                stale_atom = doc
-                raise HTTPException(503, 'Try the current official HTML source.')
-            documents.append(doc)
-            candidates, total = parse_atom(doc.body)
-            scanned = len(ET.fromstring(doc.body).findall(ATOM + "entry"))
-        except HTTPException as error:
-            if error.status_code != 503:
-                raise
-            atom_state = state.copy()
+        if state.get("transport") == "html":
+            raise HTTPException(410, "This search cursor expired. Refresh the search.")
+        from backend.app.research_metadata import sources
+        info = {}
+        local = await sources.local_arxiv_search(
+            q, fields or sorted(CATEGORY_IDS), offset=state["s"], size=fetch_size,
+            sort=sort, lower=date.fromisoformat(state["lo"]), upper=date.fromisoformat(state["hi"]),
+            page_info=info,
+        )
+        if local is not None:
+            candidates = [sources.catalog_paper(item) for item in local]
+            scanned = len(candidates)
+            total = state["s"] + scanned + int(scanned == fetch_size and not direct_id)
+            state["transport"] = "local"
+            documents.append(Document("", datetime.fromisoformat(info["fetched_at"]).timestamp(), "cached"))
+        else:
+            if state.get("transport") == "local":
+                raise HTTPException(410, "Local search expired. Refresh the search.")
             try:
-                if direct_id:
-                    candidate, doc = await abstract_record(direct_id)
-                    candidates, total, scanned = [candidate],1,1
-                    documents.append(doc)
-                else:
-                    if cursor and state.get('transport') != 'html':
-                        # Atom offsets cannot be translated into HTML search offsets.
-                        # Keep the existing page visible and retry its original source.
-                        raise HTTPException(503,'arXiv is unavailable for this results page. Retry to continue the existing search.') from error
-                    if state.get('transport') != 'html':
-                        state['html_utc_lo'],state['html_utc_hi'] = state['lo'],state['hi']
-                        state['lo'] = str(max(date(1991,1,1),date.fromisoformat(state['lo'])-timedelta(days=1)))
-                    candidates,total,scanned,documents = await official_search_page(q,fields,sort,state,page_size,
-                        date_bounds=(state.get('html_utc_lo',str(date_from or date(1991,1,1))),state.get('html_utc_hi',str(date_to or datetime.now(timezone.utc).date()))),progress=emit)
-                    state['transport'] = 'html'
-                if stale_atom is not None and any(d.state == 'stale' for d in documents):
-                    raise HTTPException(503, 'The alternate official source is also dated.')
-            except HTTPException:
-                if stale_atom is None:
+                doc = await fetch_document("https://export.arxiv.org/api/query", params, ttl=gateway().policy().metadata_ttl_seconds)
+                documents.append(doc)
+                candidates, total = parse_atom(doc.body)
+                scanned = len(ET.fromstring(doc.body).findall(ATOM + "entry"))
+            except HTTPException as error:
+                if error.status_code != 503 or not direct_id:
                     raise
-                # Preserve the dated results and their provenance when all current
-                # sources fail. Never switch an existing Atom cursor to HTML.
-                state = atom_state
-                documents = [stale_atom]
-                candidates, total = parse_atom(stale_atom.body)
-                scanned = len(ET.fromstring(stale_atom.body).findall(ATOM + "entry"))
-            else:
-                warnings.append('The arXiv Atom API is unavailable; results are verified through official HTML search and abstract metadata.')
+                candidate, doc = await abstract_record(direct_id)
+                candidates, total, scanned = [candidate], 1, 1
+                documents.append(doc)
+                warnings.append("The arXiv Atom API is unavailable. Using verified abstract metadata.")
+    if state.get("transport") == "local" and fields:
+        from backend.app.research_metadata.scope import equivalent_codes
+        fields = sorted(equivalent_codes(fields))
     # Defensive deduplication preserves the API order and pagination offset.
     candidates = list({paper.id: paper for paper in reversed(candidates)}.values())[::-1]
     await emit({"type": "progress", "phase": "verification", "checked": 0,
@@ -938,7 +975,7 @@ async def _discover_uncached(q: str, fields: list[str], sort: str, date_from: da
                 state['atom_author'] = True
             if state.get('atom_author'):
                 candidates = [paper for paper in candidates if matches_author_name(paper.authors,q)]
-    if q.strip() and sort == 'relevance' and not direct_id and batch is None:
+    if q.strip() and sort == 'relevance' and not direct_id and batch is None and state.get('transport') != 'local':
         lower, upper = str(date_from or date(1991,1,1)), str(date_to or datetime.now(timezone.utc).date())
         exact = cached_exact_titles(q, fields, lower, upper)
         if not exact and len(normalized_title(q).split()) >= 4 and not any(normalized_title(p.title) == normalized_title(q) for p in candidates):
@@ -975,7 +1012,7 @@ async def _discover_uncached(q: str, fields: list[str], sort: str, date_from: da
             offset = state['candidate_offset']
             candidates = candidates[offset:offset + page_size]
             scanned = len(candidates)
-    # Reuse version-bound HTML proofs and verified non-HTML markers already stored locally.
+    # Reuse version-bound HTML proofs and verified non-HTML markers from local and shared caches.
     known_no_html: set[str] = set()
     for paper in candidates:
         cached = _cache_read("paper:" + paper.id)
@@ -985,12 +1022,24 @@ async def _discover_uncached(q: str, fields: list[str], sort: str, date_from: da
             if paper.html_url:
                 documents.append(Document("", cached["fetched_at"], "cached"))
         if not paper.html_url:
+            shared_paper = gateway().verified_paper(paper.id, max_age=86400)
+            if shared_paper:
+                known = CatalogPaper.model_validate_json(shared_paper["payload"])
+                paper.html_url = official_html_link(known.html_url, paper.id) or ""
+                if paper.html_url:
+                    documents.append(Document("", shared_paper["fetched_at"], "cached"))
+        if not paper.html_url:
             neg = _cache_read("nohtml:" + paper.id)
-            if neg and time.time() - neg["fetched_at"] < 21600:
+            if (neg and time.time() - neg["fetched_at"] < 21600) or gateway().is_unavailable(paper.id, ttl=21600):
                 known_no_html.add(paper.id)
     # Count raw entries even when the defensive category check discarded one.
     recent_links: dict[str, str | None] = {}
-    if any(not p.html_url for p in candidates) and not direct_id and sort == "newest" and state["s"] < 200:
+    if (
+        any(not p.html_url and p.id not in known_no_html for p in candidates)
+        and not direct_id
+        and sort == "newest"
+        and state["s"] < 200
+    ):
         try:
             archive = fields[0] if len(fields) == 1 else "cs"
             listing = await fetch_document(ARXIV + f"/list/{archive}/recent", {"show": 100}, ttl=300)
@@ -1001,6 +1050,8 @@ async def _discover_uncached(q: str, fields: list[str], sort: str, date_from: da
 
     checked = 0
     verified_count = 0
+    unavailable_count = 0
+    failed_ids: list[str] = []
     pending_checks: list[tuple[int, CatalogPaper]] = []
 
     async def _emit_verified_paper(paper: CatalogPaper) -> None:
@@ -1032,59 +1083,102 @@ async def _discover_uncached(q: str, fields: list[str], sort: str, date_from: da
                 "checked": checked,
                 "total": len(candidates),
                 "verified": verified_count,
+                "unavailable": unavailable_count,
+                "failed": len(failed_ids),
                 "message": f"Checked {checked} of {len(candidates)} candidates; {verified_count} HTML editions verified",
             })
         elif paper.id in known_no_html and base_id not in recent_links:
             checked += 1
+            unavailable_count += 1
             await emit({
                 "type": "progress",
                 "phase": "verification",
                 "checked": checked,
                 "total": len(candidates),
                 "verified": verified_count,
+                "unavailable": unavailable_count,
+                "failed": len(failed_ids),
                 "message": f"Checked {checked} of {len(candidates)} candidates; {verified_count} HTML editions verified",
             })
         else:
             pending_checks.append((idx, paper))
 
     if pending_checks:
-        async def _verify_candidate(paper: CatalogPaper) -> tuple[CatalogPaper, Document | None, bool]:
-            # _fetch_document owns the concurrency permit. Acquiring it here
-            # as well deadlocks when six uncached abstracts arrive together.
-            try:
-                abstract_doc = await fetch_document(paper.abstract_url, ttl=86400)
-            except HTTPException:
-                return paper, None, True
-            paper.html_url = abstract_html_link(abstract_doc.body, paper.id)
-            return paper, abstract_doc, False
+        check_sem = asyncio.Semaphore(max(1, int(gateway().policy().html_concurrency)))
 
-        tasks = [asyncio.create_task(_verify_candidate(paper)) for _, paper in pending_checks]
+        async def _verify_candidate(paper: CatalogPaper) -> tuple[CatalogPaper, Document | None, Literal["ok", "unavailable", "failed"]]:
+            # Bound concurrent abstract checks cleanly; distinguish 404/no-link from temporary errors.
+            async with check_sem:
+                try:
+                    abstract_doc = await fetch_document(paper.abstract_url, ttl=86400)
+                except HTTPException as exc:
+                    if exc.status_code == 404:
+                        return paper, None, "unavailable"
+                    return paper, None, "failed"
+                except TimeoutError:
+                    return paper, None, "failed"
+                try:
+                    paper.html_url = abstract_html_link(abstract_doc.body, paper.id)
+                except HTTPException:
+                    return paper, abstract_doc, "failed"
+                return paper, abstract_doc, ("ok" if paper.html_url else "unavailable")
+
+        task_to_paper = {asyncio.create_task(_verify_candidate(paper)): paper for _, paper in pending_checks}
+        pending_tasks = set(task_to_paper.keys())
+        # Leave margin inside search_timeout_seconds so slow stragglers never discard verified results.
+        check_deadline = time.monotonic() + max(6.0, float(gateway().policy().search_timeout_seconds) - 3.5)
         try:
-            for done_task in asyncio.as_completed(tasks):
-                paper, abstract_doc, had_error = await done_task
-                checked += 1
-                if abstract_doc is not None:
-                    documents.append(abstract_doc)
-                if had_error:
-                    warnings.append("Some HTML editions could not be checked. Retry this search when arXiv recovers.")
-                elif paper.html_url:
-                    await _emit_verified_paper(paper)
-                else:
-                    # Verified authoritative negative: cache briefly so repeated queries skip /abs/.
-                    _cache_write("nohtml:" + paper.id, "1")
-                await emit({
-                    "type": "progress",
-                    "phase": "verification",
-                    "checked": checked,
-                    "total": len(candidates),
-                    "verified": verified_count,
-                    "message": f"Checked {checked} of {len(candidates)} candidates; {verified_count} HTML editions verified",
-                })
+            while pending_tasks:
+                remaining = check_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                done, pending_tasks = await asyncio.wait(
+                    pending_tasks,
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done:
+                    break
+                for done_task in done:
+                    paper, abstract_doc, outcome = await done_task
+                    checked += 1
+                    if abstract_doc is not None:
+                        documents.append(abstract_doc)
+                    if outcome == "ok" and paper.html_url:
+                        await _emit_verified_paper(paper)
+                    elif outcome == "unavailable":
+                        unavailable_count += 1
+                        _cache_write("nohtml:" + paper.id, "1")
+                        gateway().remember_unavailable(paper.id)
+                    else:
+                        failed_ids.append(paper.id)
+                        _cache_write("cand:" + paper.id, paper.model_dump_json())
+                    await emit({
+                        "type": "progress",
+                        "phase": "verification",
+                        "checked": checked,
+                        "total": len(candidates),
+                        "verified": verified_count,
+                        "unavailable": unavailable_count,
+                        "failed": len(failed_ids),
+                        "message": f"Checked {checked} of {len(candidates)} candidates; {verified_count} HTML editions verified",
+                    })
+            if pending_tasks:
+                for task in pending_tasks:
+                    paper = task_to_paper[task]
+                    failed_ids.append(paper.id)
+                    _cache_write("cand:" + paper.id, paper.model_dump_json())
+                    task.cancel()
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
         finally:
-            for task in tasks:
+            for task in task_to_paper:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*task_to_paper.keys(), return_exceptions=True)
+
+    if failed_ids:
+        failed_ids = list(dict.fromkeys(failed_ids))
+        warnings.append("Some HTML editions could not be checked. Retry this search when arXiv recovers.")
 
     papers = [paper for paper in candidates if paper.html_url]
     if q.strip() and sort == "relevance" and not direct_id and len(papers) > 1:
@@ -1139,10 +1233,16 @@ async def _discover_uncached(q: str, fields: list[str], sort: str, date_from: da
         warnings.append("arXiv is unavailable; showing previously fetched source data. HTML links may have changed.")
     return CatalogPage(
         papers=papers, next_cursor=encode_cursor(state) if has_more else None,
-        has_more=has_more, total_candidates=None if enriched_exact else total, scanned=scanned,
+        has_more=has_more, total_candidates=None if enriched_exact or state.get("transport") == "local" else total, scanned=scanned,
         fetched_at=datetime.fromtimestamp(min(d.fetched_at for d in documents), timezone.utc).isoformat(),
         cache_status="stale" if stale else "live" if any(d.state == "live" for d in documents) else "cached",
         warnings=list(dict.fromkeys(warnings)),
+        html_checks=HtmlCheckSummary(
+            verified_count=len(papers),
+            unavailable_count=unavailable_count,
+            failed_count=len(failed_ids),
+            failed_ids=failed_ids,
+        ),
     )
 
 
@@ -1185,7 +1285,7 @@ async def discover(q: str, fields: list[str], sort: str, date_from: date | None,
             raise
         gateway().count('https://export.arxiv.org/api/query', 'search_timeout')
         raise HTTPException(503, 'arXiv verification took too long. Confirmed papers remain visible; please retry shortly.', headers={'Retry-After': '15'}) from error
-    if page.cache_status != 'stale' and not any('could not be checked' in warning for warning in page.warnings):
+    if page.cache_status != 'stale' and page.html_checks.failed_count == 0 and not any('could not be checked' in warning for warning in page.warnings):
         # Cache lifetime starts on completion; original source dates remain in
         # the payload and are never relabelled as newly fetched metadata.
         _cache_write(key, page.model_dump_json())
@@ -1193,11 +1293,111 @@ async def discover(q: str, fields: list[str], sort: str, date_from: date | None,
 
 
 @pooled_http
+async def recheck_html_availability(paper_ids: list[str]) -> RecheckResponse:
+    """Retry HTML edition verification only for a bounded list of temporarily failed paper IDs."""
+    cleaned: list[str] = []
+    for raw in paper_ids:
+        pid = validate_id((raw or "").strip())
+        if pid not in cleaned:
+            cleaned.append(pid)
+        if len(cleaned) >= 20:
+            break
+    if not cleaned:
+        return RecheckResponse(checked_at=datetime.now(timezone.utc).isoformat())
+
+    sem = asyncio.Semaphore(max(1, int(gateway().policy().html_concurrency)))
+    verified: list[CatalogPaper] = []
+    unavailable: list[str] = []
+    failed: list[str] = []
+
+    async def _recheck_one(pid: str) -> tuple[str, CatalogPaper | None, Literal["ok", "unavailable", "failed"]]:
+        cached_paper = _cache_read("paper:" + pid)
+        if cached_paper and time.time() - cached_paper["fetched_at"] < 86400:
+            known = CatalogPaper.model_validate_json(cached_paper["payload"])
+            if official_html_link(known.html_url, pid):
+                return pid, known, "ok"
+        shared = gateway().verified_paper(pid, max_age=86400)
+        if shared:
+            known = CatalogPaper.model_validate_json(shared["payload"])
+            if official_html_link(known.html_url, pid):
+                return pid, known, "ok"
+        async with sem:
+            cand_raw = _cache_read("cand:" + pid)
+            cand_paper = CatalogPaper.model_validate_json(cand_raw["payload"]) if cand_raw else None
+            try:
+                abstract_doc = await fetch_document(f"{ARXIV}/abs/{pid}", ttl=86400)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return pid, None, "unavailable"
+                return pid, None, "failed"
+            except TimeoutError:
+                return pid, None, "failed"
+            try:
+                html_url = abstract_html_link(abstract_doc.body, pid)
+            except HTTPException:
+                return pid, None, "failed"
+            if not html_url:
+                return pid, None, "unavailable"
+            if cand_paper is None:
+                try:
+                    cand_paper, _ = await abstract_record(pid)
+                except HTTPException:
+                    return pid, None, "failed"
+            cand_paper.html_url = html_url
+            _cache_write("paper:" + cand_paper.id, cand_paper.model_dump_json(), abstract_doc.fetched_at)
+            gateway().remember_paper(cand_paper.model_dump(), normalized_title(cand_paper.title), abstract_doc.fetched_at)
+            return pid, cand_paper, "ok"
+
+    results = await asyncio.gather(*(_recheck_one(pid) for pid in cleaned))
+    for pid, paper, outcome in results:
+        if outcome == "ok" and paper is not None:
+            verified.append(paper)
+        elif outcome == "unavailable":
+            unavailable.append(pid)
+            _cache_write("nohtml:" + pid, "1")
+            gateway().remember_unavailable(pid)
+        else:
+            failed.append(pid)
+
+    return RecheckResponse(
+        papers=verified,
+        unavailable_ids=unavailable,
+        failed_ids=failed,
+        checked_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+@pooled_http
 async def get_catalog_paper(paper_id: str) -> CatalogPaper:
     validate_id(paper_id)
+    from backend.app.research_metadata import sources, store
+    if sources.enabled("STEM"):
+        if version_id := store.resolve(paper_id):
+            item = store.read(version_id)
+            if item and item.version.external_id == paper_id and item.record.source == "arxiv":
+                return sources.catalog_paper(item)
+        # Direct Workspace links may arrive before an edition is registered.
+        from backend.app.research_metadata.schemas import atom
+
+        doc = await fetch_document(sources.API, {"id_list": paper_id}, ttl=86400)
+        try:
+            matches = atom(doc.body)
+        except ValueError as exc:
+            raise HTTPException(502, "invalid_metadata") from exc
+        if not matches:
+            raise HTTPException(404, "No arXiv record found for this edition.")
+        if len(matches) != 1 or not matches_requested_id(matches[0].version.external_id, paper_id):
+            raise HTTPException(502, "arXiv returned metadata for a different paper version.")
+        store.register(matches[0])
+        return sources.catalog_paper(matches[0])
     cached = _cache_read("paper:" + paper_id)
     if cached and time.time() - cached["fetched_at"] < 86400:
         return CatalogPaper.model_validate_json(cached["payload"])
+    shared = gateway().verified_paper(paper_id, max_age=86400)
+    if shared:
+        known = CatalogPaper.model_validate_json(shared["payload"])
+        if official_html_link(known.html_url, paper_id):
+            return known
     try:
         doc = await fetch_document("https://export.arxiv.org/api/query", {"id_list": paper_id}, ttl=86400)
         papers, _ = parse_atom(doc.body)
@@ -1217,6 +1417,9 @@ async def get_catalog_paper(paper_id: str) -> CatalogPaper:
         paper.html_url = abstract_html_link(abstract_doc.body, paper.id)
         proof_time = min(proof_time, abstract_doc.fetched_at)
     if not paper.html_url:
+        _cache_write("nohtml:" + paper.id, "1")
+        gateway().remember_unavailable(paper.id)
         raise HTTPException(404, "arXiv does not advertise an HTML edition for this paper version.")
     _cache_write("paper:" + paper.id, paper.model_dump_json(), proof_time)
+    gateway().remember_paper(paper.model_dump(), normalized_title(paper.title), proof_time)
     return paper

@@ -38,28 +38,24 @@ async def test_six_uncached_html_checks_complete_without_nested_semaphore_deadlo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('title', ['Attention Is All You Need', 'Attention: Is All You Need?'])
-async def test_html_search_keeps_multiterm_query_together_and_prioritizes_exact_title(monkeypatch, title):
+async def test_atom_search_keeps_multiterm_query_together_and_prioritizes_exact_title(monkeypatch, title):
     calls = []
 
     async def fetch(url, params=None, ttl=900):
         calls.append((url, params))
         if '/api/query' in url:
-            raise HTTPException(503, 'Atom unavailable')
-        if '/search/' in url:
-            # Splitting common title words into independent AND terms loses
-            # papers when arXiv drops stop words from its index.
-            if params.get('terms-1-term') or 'Attention Is All You Need' not in params.get('terms-0-term', ''):
-                return catalog.Document('<h1>Sorry, your query returned no results</h1>', time.time(), 'live')
-            return catalog.Document(f'''<h1>Showing 1–2 of 2 results</h1>
-                <li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.12346">arXiv</a></p><p class="title">Attention Is All You Need for Graphs</p></li>
-                <li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.12345">arXiv</a></p><p class="title">{title}</p></li>''', time.time(), 'live')
-        pid = url.rsplit('/', 1)[-1] + 'v1'
+            xml = feed([(f'2410.1234{i}v1','cs.AI','2024-10-10T15:00:00Z') for i in (5,6)],2)
+            xml = xml.replace('A real title','Attention Is All You Need',1)
+            xml = xml.replace('Author A','Vaswani, Ashish',1)
+            return catalog.Document(xml,time.time(),'live')
+        assert '/search/' not in url
+        pid = url.rsplit('/', 1)[-1]
         return catalog.Document(abstract_page(pid, 'Thu, 10 Oct 2024 15:00:00'), time.time(), 'live')
 
     monkeypatch.setattr(catalog, 'fetch_document', fetch)
     page = await catalog.discover(title, [], 'relevance', None, None, None, 2)
     assert [p.id for p in page.papers] == ['2410.12345v1', '2410.12346v1']
-    assert len([url for url, _ in calls if '/search/' in url]) == 1
+    assert 'ti:"Attention Is All You Need"' in calls[0][1]["search_query"]
 
 
 @pytest.mark.asyncio
@@ -71,18 +67,16 @@ async def test_latest_day_search_starts_with_recent_window_and_streams_before_fu
     async def fetch(url, params=None, ttl=900):
         nonlocal slow_finished
         if '/api/query' in url:
-            raise HTTPException(503, 'Atom unavailable')
-        if '/search/' in url:
-            ranges.append((params['date-from_date'], params['date-to_date']))
-            if not (params['date-from_date'] <= '2024-10-10' < params['date-to_date']):
-                return catalog.Document('<h1>Sorry, your query returned no results</h1>', time.time(), 'live')
-            return catalog.Document('''<h1>Showing 1–2 of 2 results</h1>
-                <li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.12345">arXiv</a></p></li>
-                <li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.12346">arXiv</a></p></li>''', time.time(), 'live')
+            xml = feed([(f'2410.1234{i}v1','cs.AI','2024-10-10T15:00:00Z') for i in (5,6)],2)
+            xml = xml.replace('A real title','Attention Is All You Need',1)
+            xml = xml.replace('Author A','Vaswani, Ashish',1)
+            ranges.append(params["search_query"])
+            return catalog.Document(xml,time.time(),'live')
+        assert '/search/' not in url
         if '12346' in url:
             await asyncio.sleep(.03)
             slow_finished = True
-        pid = url.rsplit('/', 1)[-1] + 'v1'
+        pid = url.rsplit('/', 1)[-1]
         return catalog.Document(abstract_page(pid, 'Thu, 10 Oct 2024 15:00:00'), time.time(), 'live')
 
     async def progress(event):
@@ -92,7 +86,7 @@ async def test_latest_day_search_starts_with_recent_window_and_streams_before_fu
     monkeypatch.setattr(catalog, 'fetch_document', fetch)
     page = await catalog.discover('', ['cs.AI'], 'newest', None, date(2024, 10, 10), None, 2, progress)
     assert page.papers
-    assert ranges[0][0] >= '2024-10-03', 'Default discovery must not bisect 35 years before showing a paper'
+    assert 'TO 202410102359]' in ranges[0]
     assert any(not finished for _, finished in events), 'A verified paper must be visible while other abstracts are still pending'
 
 
@@ -186,22 +180,21 @@ async def test_author_search_targets_author_metadata_instead_of_papers_mentionin
 
     async def fetch(url, params=None, ttl=900):
         if '/api/query' in url:
-            raise HTTPException(503, 'Atom unavailable')
-        if '/search/' in url:
-            fields.append(params['terms-0-field'])
-            return catalog.Document('''<h1>Showing 1–2 of 2 results</h1><li class="arxiv-result">
-                <p class="list-title"><a href="https://arxiv.org/abs/2410.12345">arXiv</a></p>
-                <p class="authors">Ashish Vaswani</p></li>
-                <li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.12346">arXiv</a></p></li>''', time.time(), 'live')
+            xml = feed([(f'2410.1234{i}v1','cs.AI','2024-10-10T15:00:00Z') for i in (5,6)],2)
+            xml = xml.replace('A real title','Attention Is All You Need',1)
+            xml = xml.replace('Author A','Vaswani, Ashish',1)
+            fields.append(params["search_query"])
+            return catalog.Document(xml,time.time(),'live')
+        assert '/search/' not in url
         pid = url.rsplit('/', 1)[-1]
-        name = 'Vaswani, Ashish' if pid == '2410.12345' else 'Vaswani, Alex'
-        body = abstract_page(pid+'v1', 'Thu, 10 Oct 2024 15:00:00').replace('content="A"', f'content="{name}"')
+        name = 'Vaswani, Ashish' if pid == '2410.12345v1' else 'Vaswani, Alex'
+        body = abstract_page(pid, 'Thu, 10 Oct 2024 15:00:00').replace('content="A"', f'content="{name}"')
         return catalog.Document(body, time.time(), 'live')
 
     monkeypatch.setattr(catalog, 'fetch_document', fetch)
     page = await catalog.discover('Ashish Vaswani', [], 'relevance', None, None, None, 2)
     assert [p.id for p in page.papers] == ['2410.12345v1']
-    assert fields == ['author']
+    assert 'au:"Ashish Vaswani"' in fields[0]
 
 
 @pytest.mark.asyncio
@@ -210,18 +203,18 @@ async def test_exact_title_streams_before_slow_remaining_metadata(monkeypatch):
 
     async def fetch(url, params=None, ttl=900):
         if '/api/query' in url:
-            raise HTTPException(503, 'Atom unavailable')
-        if '/search/' in url:
-            return catalog.Document('''<h1>Showing 1–2 of 2 results</h1>
-                <li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.12345">arXiv</a></p><p class="title">Attention Is All You Need</p></li>
-                <li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2410.12346">arXiv</a></p><p class="title">Attention Is All You Need for Graphs</p></li>''', time.time(), 'live')
+            xml = feed([(f'2410.1234{i}v1','cs.AI','2024-10-10T15:00:00Z') for i in (5,6)],2)
+            xml = xml.replace('A real title','Attention Is All You Need',1)
+            xml = xml.replace('Author A','Vaswani, Ashish',1)
+            return catalog.Document(xml,time.time(),'live')
+        assert '/search/' not in url
         if '12346' in url:
             await shown.wait()
-        pid = url.rsplit('/',1)[-1]+'v1'
+        pid = url.rsplit('/',1)[-1]
         return catalog.Document(abstract_page(pid,'Thu, 10 Oct 2024 15:00:00'),time.time(),'live')
 
     async def progress(event):
-        if event['type'] == 'snapshot' and any(p['id'] == '2410.12345v1' for p in event.get('papers', [])):
+        if event.get('paper', {}).get('id') == '2410.12345v1' or event['type'] == 'snapshot' and any(p['id'] == '2410.12345v1' for p in event.get('papers', [])):
             shown.set()
 
     monkeypatch.setattr(catalog,'fetch_document',fetch)
@@ -256,8 +249,7 @@ async def test_atom_relevance_ranks_exact_title_first_and_avoids_spurious_author
 
 
 @pytest.mark.asyncio
-async def test_stale_atom_prefers_fresh_official_html_before_showing_dated_warning(monkeypatch):
-    """A failed Atom refresh must not mask an available, current official source."""
+async def test_stale_atom_keeps_timestamp_without_website_search(monkeypatch):
     atom_time = time.time() - 3600
     calls = []
 
@@ -273,10 +265,10 @@ async def test_stale_atom_prefers_fresh_official_html_before_showing_dated_warni
 
     monkeypatch.setattr(catalog, 'fetch_document', fetch)
     page = await catalog.discover('graph', [], 'relevance', None, None, None, 1)
-    assert page.cache_status != 'stale'
-    assert [p.id for p in page.papers] == ['2410.12346v1']
-    assert any('/search/' in url for url in calls)
-    assert not any('previously fetched' in warning for warning in page.warnings)
+    assert page.cache_status == 'stale'
+    assert [p.id for p in page.papers] == ['2410.12345v1']
+    assert not any('/search/' in url for url in calls)
+    assert page.warnings
 
 
 @pytest.mark.asyncio

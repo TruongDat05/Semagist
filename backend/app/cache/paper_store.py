@@ -292,6 +292,10 @@ def delete_paper(paper_id,owner_id,db_path=None):
 
 
 def get_paper_chunks(paper_id,owner_id,db_path=None):
+    from backend.app import policy
+    owned = _owned(get_connection(db_path), paper_id, owner_id)
+    if owned:
+        policy.require(owned["arxiv_id"] + owned["version"], "cache", "index")
     conn = get_connection(db_path)
     paper = _owned(conn,paper_id,owner_id)
     artifact = _artifact(conn,paper)
@@ -329,6 +333,10 @@ def vector_flight_key(paper_id,owner_id,model_id,db_path=None):
 
 
 def store_paper_vectors(paper_id,owner_id,vectors,model_id='',db_path=None):
+    from backend.app import policy
+    owned = _owned(get_connection(db_path), paper_id, owner_id)
+    if owned:
+        policy.require(owned["arxiv_id"] + owned["version"], "cache", "embed")
     with transaction(db_path) as conn:
         paper = _owned(conn,paper_id,owner_id)
         if not paper or not paper['artifact_id']:
@@ -354,6 +362,10 @@ def store_paper_vectors(paper_id,owner_id,vectors,model_id='',db_path=None):
 
 
 def get_paper_vectors(paper_id,owner_id,db_path=None,model_id=''):
+    from backend.app import policy
+    owned = _owned(get_connection(db_path), paper_id, owner_id)
+    if owned:
+        policy.require(owned["arxiv_id"] + owned["version"], "cache", "embed")
     conn = get_connection(db_path)
     artifact = _artifact(conn,_owned(conn,paper_id,owner_id))
     if not artifact:

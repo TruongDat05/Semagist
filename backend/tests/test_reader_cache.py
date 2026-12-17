@@ -298,7 +298,7 @@ async def test_reader_coalesces_duplicate_and_alias_requests(monkeypatch):
     parse_calls = 0
     gate.clear()
     t_unver = asyncio.create_task(catalog_reader.get_reader("2410.12345"))
-    t_ver = asyncio.create_task(catalog_reader.get_reader("2410.12345v3"))
+    t_ver = asyncio.create_task(catalog_reader.get_reader("2410.12345v2"))
     # Give both coroutines a turn to start before releasing metadata gate.
     await asyncio.sleep(0.01)
     gate.set()
@@ -585,3 +585,99 @@ async def test_reader_endpoint_and_annotations_integrity_across_cache_miss_and_h
         assert r_get_state.status_code == 200
         assert r_get_state.json()["anchor"] == section_id
         assert r_get_state.json()["scroll_ratio"] == pytest.approx(0.42)
+
+
+@pytest.mark.asyncio
+async def test_html_and_reader_disk_cache_compression_reuse_and_corruption(monkeypatch):
+    from backend.app import catalog
+    from backend.app.retrieval.arxiv_gateway import gateway
+    paper = _make_paper()
+    html = _rich_html()
+    catalog._cache_write(paper.html_url, html)
+    with transaction() as db:
+        stored = db.execute("SELECT payload FROM arxiv_catalog_cache WHERE cache_key=?", (paper.html_url,)).fetchone()[0]
+    assert isinstance(stored, bytes) and len(stored) < len(html.encode())
+    assert (await catalog.fetch_document(paper.html_url)).body == html
+
+    parsed = await catalog_reader._load_reader(paper.id, paper)
+    catalog_reader._reader_cache.clear()
+    with gateway().db() as db:
+        key, payload = db.execute("SELECT cache_key, payload FROM reader_docs").fetchone()
+    assert isinstance(payload, bytes) and len(payload) < len(parsed.model_dump_json().encode())
+    monkeypatch.setattr(catalog_reader, "parse_reader", lambda *_: pytest.fail("reparsed identical content"))
+    assert (await catalog_reader._load_reader(paper.id, paper)).ingest == parsed.ingest
+    with gateway().db() as db:
+        db.execute("UPDATE reader_docs SET payload=?", (b"truncated",))
+    assert gateway().cached_reader(key) is None
+    with transaction() as db:
+        db.execute("UPDATE arxiv_catalog_cache SET payload=? WHERE cache_key=?", (b"invalid", paper.html_url))
+    assert catalog._cache_read(paper.html_url) is None
+    monkeypatch.setattr("backend.app.policy.allowed", lambda *args: False)
+    with pytest.raises(HTTPException) as error:
+        await catalog_reader._load_reader(paper.id, paper)
+    assert error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_metadata_only_reader_resolves_exact_html_on_demand(monkeypatch):
+    original = _make_paper()
+    metadata = original.model_copy(update={"html_url": ""})
+    calls = []
+
+    async def resolve(edition):
+        calls.append(edition)
+        return original, None
+
+    async def fetch(url, ttl):
+        calls.append(url)
+        return Document(_rich_html(), time.time(), "live")
+
+    monkeypatch.setattr(catalog_reader, "abstract_record", resolve)
+    monkeypatch.setattr(catalog_reader, "fetch_document", fetch)
+    result = await catalog_reader._load_reader(metadata.id, metadata)
+    assert result.paper.html_url == original.html_url
+    assert calls == [metadata.id, original.html_url]
+    original.html_url = "https://arxiv.org/html/2410.12345v1"
+    with pytest.raises(HTTPException, match="edition"):
+        await catalog_reader._load_reader(metadata.id, metadata)
+    assert calls[-1] == metadata.id
+
+
+def test_gateway_snapshot_exposes_progress_fields_and_environment_scope(monkeypatch):
+    from backend.app.core.config import get_settings
+    from backend.app.retrieval.arxiv_gateway import gateway
+
+    snap = gateway().snapshot()
+    assert snap["scope"] == f"isolated {get_settings().app.environment}"
+    progress = snap["local_index_progress"]
+    for key in ("completed_categories", "total_categories", "missing_records", "current_pages"):
+        assert key in progress
+
+
+@pytest.mark.asyncio
+async def test_ingest_paper_skips_verified_public_source_when_already_lexical_ready(monkeypatch):
+    from backend.app import ingest
+    from backend.app.core.schemas import PaperIngestRequest, ParagraphInput
+
+    calls = 0
+
+    async def count_verify(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return None
+
+    monkeypatch.setattr(ingest, "_verified_public_source", count_verify)
+    paper_req = PaperIngestRequest(
+        arxiv_id="2410.12345",
+        version="v1",
+        title="Cached Paper",
+        canonical_url="https://arxiv.org/html/2410.12345v1",
+        parser_version="web-html-1.2",
+        paragraphs=[ParagraphInput(id="p1", section_id="s1", section_path="1. Intro", text="Sample text")],
+    )
+    first = await ingest.ingest_paper(paper_req, "owner-repeat")
+    assert first.lexical_ready is True and calls == 1
+
+    second = await ingest.ingest_paper(paper_req, "owner-repeat")
+    assert second.paper_id == first.paper_id
+    assert second.lexical_ready is True and calls == 1

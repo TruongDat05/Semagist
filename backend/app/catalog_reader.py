@@ -6,6 +6,7 @@ Paragraphs share the existing ingest/RAG contract; no second answering engine.
 
 import asyncio
 from collections import deque
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import base64
@@ -18,11 +19,17 @@ from bs4 import BeautifulSoup, Comment, Tag
 from fastapi import HTTPException
 from pydantic import BaseModel
 
+from backend.app import policy
+from backend.app.policy import arxiv as arxiv_rights
 from backend.app.cache.runtime import DerivedCache, singleflight
-from backend.app.catalog import CatalogPaper, fetch_document, get_catalog_paper, validate_id
+from backend.app.catalog import (
+    CatalogPaper, abstract_record, fetch_document, get_catalog_paper, matches_requested_id,
+    official_html_link, validate_id,
+)
 from backend.app.core.config import get_settings
 from backend.app.core.http import pooled_http
 from backend.app.core.schemas import PaperIngestRequest, ParagraphInput, SectionInput, SourceLocation
+from backend.app.retrieval.arxiv_gateway import gateway
 
 _HTML = set("article section div p span h1 h2 h3 h4 h5 h6 a abbr b strong i em u s small sup sub "
             "code pre blockquote ul ol li dl dt dd figure figcaption img table thead tbody tfoot tr td th "
@@ -66,6 +73,8 @@ class ReaderDocument(BaseModel):
     ingest: PaperIngestRequest
     fetched_at: str
     cache_status: str
+    license_url: str | None = None
+    ai_allowed: bool = True
 
 
 def _table_source_text(table: Tag) -> str:
@@ -524,22 +533,62 @@ class _ParseGate:
 _parse_gate = _ParseGate(READER_PARSE_MAX_CONCURRENT, READER_PARSE_MAX_QUEUED)
 
 
+_READER_ACTIONS = arxiv_rights.ACTIONS
+
+
 @pooled_http
-async def _load_reader(paper_id: str) -> ReaderDocument:
-    paper = await get_catalog_paper(paper_id)
+async def _load_reader(paper_id: str, paper: CatalogPaper | None = None) -> ReaderDocument:
+    paper = paper or await get_catalog_paper(paper_id)
+    if not matches_requested_id(paper.id, paper_id):
+        raise HTTPException(502, "Reader metadata does not match the requested edition.")
+    policy.require(paper.id, *_READER_ACTIONS)
+    if not paper.html_url:
+        # OAI records do not advertise HTML availability. Resolve only on demand.
+        advertised, _ = await abstract_record(paper.id)
+        if advertised.id != paper.id or not advertised.html_url:
+            raise HTTPException(404, "html_unavailable")
+        paper = paper.model_copy(update={"html_url": advertised.html_url})
+        policy.require(paper.id, *_READER_ACTIONS)
+    if official_html_link(paper.html_url, paper.id) != paper.html_url:
+        raise HTTPException(502, "Reader metadata does not match the requested edition.")
     doc = await fetch_document(paper.html_url, ttl=86400)
+    policy.require(paper.id, *_READER_ACTIONS)
     cache_key = _reader_cache_key(paper, doc.body)
+    persist_key = f"{cache_key[0]}:{cache_key[4]}:{cache_key[3][:24]}"
     fetched_iso = datetime.fromtimestamp(doc.fetched_at, timezone.utc).isoformat()
     cached = _reader_cache.get(cache_key)
     if cached is not None:
         return cached.model_copy(update={"paper": paper, "fetched_at": fetched_iso, "cache_status": doc.state})
 
+    def parse_current() -> ReaderDocument:
+        # The parse queue may outlive a grant.
+        policy.require(paper.id, *_READER_ACTIONS)
+        return parse_reader(paper, doc.body, doc.fetched_at, doc.state)
+
     async def _parse_and_store() -> ReaderDocument:
         hit = _reader_cache.get(cache_key)
         if hit is not None:
             return hit
-        parsed = await _parse_gate.run(parse_reader, paper, doc.body, doc.fetched_at, doc.state)
+        persisted = await asyncio.to_thread(gateway().cached_reader, persist_key)
+        policy.require(paper.id, *_READER_ACTIONS)
+        if persisted:
+            try:
+                loaded = ReaderDocument.model_validate_json(persisted)
+                if (loaded.paper.id == paper.id and loaded.ingest.title == paper.title
+                        and loaded.ingest.canonical_url == paper.html_url
+                        and loaded.ingest.arxiv_id + loaded.ingest.version == paper.id
+                        and loaded.ingest.parser_version == PARSER_VERSION):
+                    _reader_cache[cache_key] = loaded
+                    return loaded
+            except ValueError:
+                pass
+        parsed = await _parse_gate.run(copy_context().run, parse_current)
+        policy.require(paper.id, *_READER_ACTIONS)
         _reader_cache[cache_key] = parsed
+        try:
+            await asyncio.to_thread(gateway().store_reader, persist_key, parsed.model_dump_json(), doc.fetched_at)
+        except Exception:
+            pass
         return parsed
 
     parsed = await singleflight(("reader-parse", cache_key), _parse_and_store)
@@ -548,4 +597,30 @@ async def _load_reader(paper_id: str) -> ReaderDocument:
 
 async def get_reader(paper_id: str) -> ReaderDocument:
     validate_id(paper_id)
-    return await singleflight(("reader", get_settings().db_path, paper_id), lambda: _load_reader(paper_id))
+    proof = None
+    if arxiv_rights.workspace_enabled():
+        if re.search(r"v[1-9]\d*$", paper_id):
+            policy.require(paper_id, *_READER_ACTIONS)
+        if not policy.has_operator_grant(paper_id, *_READER_ACTIONS):
+            proof = await arxiv_rights.resolve_workspace(paper_id)
+    if proof is None and not policy.allowed(paper_id, *_READER_ACTIONS):
+        proof = await arxiv_rights.resolve(paper_id)
+        if not proof:
+            raise HTTPException(403, "edition_permission_required")
+    with arxiv_rights.reading(proof):
+        resolved_id = proof[0].id if proof else paper_id
+        policy.require(resolved_id, *_READER_ACTIONS)
+        result = await singleflight(
+            ("reader", get_settings().db_path, resolved_id),
+            lambda: _load_reader(resolved_id, proof[0]) if proof else _load_reader(paper_id),
+        )
+        policy.require(result.paper.id, *_READER_ACTIONS)
+        ai_ok = policy.allowed(
+            result.paper.id, "cache", "index", "ai", "external", "quote", "embed"
+        )
+        return result.model_copy(
+            update={
+                "license_url": proof[1] if proof else None,
+                "ai_allowed": ai_ok,
+            }
+        )

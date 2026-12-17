@@ -58,7 +58,7 @@ def test_reference_effective_dates_unknown_identity_and_version_boundaries():
     assert r['finance']['provider_confirmed_cost_usd'] is None
     assert r['finance']['contribution_profit_usd'] is None
     # Endpoint evidence is captured on new telemetry; old generic rows remain untouched.
-    record_usage('researcher','chat','default','chat-model',1_000_000,provider_endpoint='https://mkp-api.referencecloud.com/v1')
+    record_usage('researcher','chat','default','chat-model',1_000_000,provider_endpoint='https://reference-provider.example.test/v1')
     record_usage('researcher','chat','default','chat-model',1_000_000,provider_endpoint='https://provider.example/v1')
     assert report()['finance']['estimated_reference_cost_usd']==.472
     assert get_connection().execute('SELECT provider FROM usage_ledger WHERE id=6').fetchone()[0]=='default'
@@ -88,7 +88,7 @@ def test_credit_ledger_cash_promotions_billed_retries_and_exemptions():
         credits.mark_dispatched(hold['hold_id'])
         record_usage('researcher','chat','default','chat-model',10000,1000,cached_tokens=1000,reasoning_tokens=400,
             billing_attempt_id=hold['hold_id'],idempotency_key=f'attempt-{attempt}',status=status,
-            provider_endpoint='https://mkp-api.referencecloud.com')
+            provider_endpoint='https://reference-provider.example.test')
         # Replayed telemetry cannot debit again.
         record_usage('researcher','chat','default','chat-model',10000,1000,cached_tokens=1000,
             billing_attempt_id=hold['hold_id'],idempotency_key=f'attempt-{attempt}',status=status)
@@ -197,7 +197,7 @@ def test_uncertain_provider_exposure_is_not_known_cost_or_a_second_debit():
     credits.mark_dispatched(hold['hold_id'])
     record_usage('researcher','chat','default','chat-model',1000,100,
                  billing_attempt_id=hold['hold_id'],settlement_uncertain=True,usage_is_estimated=True,
-                 provider_endpoint='https://mkp-api.referencecloud.com')
+                 provider_endpoint='https://reference-provider.example.test')
     r=report()
     assert r['finance']['estimated_api_cost_usd'] is None
     assert r['finance']['unknown_cost_requests']==1
@@ -283,7 +283,7 @@ def test_admin_reference_cost_can_differ_from_frozen_credit_tariff():
     hold=credits.reserve_hold('researcher','embedding-price','embedding-model',1000,0)
     credits.mark_dispatched(hold['hold_id'])
     record_usage('researcher','embedding','default','embedding-model',1000,
-                 billing_attempt_id=hold['hold_id'],provider_endpoint='https://mkp-api.referencecloud.com',usage_is_estimated=False)
+                 billing_attempt_id=hold['hold_id'],provider_endpoint='https://reference-provider.example.test',usage_is_estimated=False)
     r=report()
     assert r['finance']['estimated_reference_cost_usd']==pytest.approx(.000022)
     assert r['finance']['credits_consumed']==pytest.approx(.08)
