@@ -1,10 +1,9 @@
 """Product chat budget, model levels, images and grounded synthesis regressions."""
-import base64
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
-from backend.tests.test_confirmed_regressions import paper
-from backend.app.agent.schemas import AgentRunRequest, ImageInput
+from backend.tests.test_confirmed_regressions import paper as paper  # shared pytest fixture
+from backend.app.agent.schemas import AgentRunRequest, ImageInput, MAX_ATTACHED_IMAGES
 from backend.app.agent.model_router import ModelRouter, generate_bounded
 from backend.app.agent.runs import create_or_get_run, _active_run_tasks, get_run, get_chat_state
 from backend.app.core.db import get_connection
@@ -22,7 +21,7 @@ def test_images_are_validated_at_request_boundary():
         with pytest.raises(ValidationError):
             ImageInput(data_url=url)
     with pytest.raises(ValidationError):
-        AgentRunRequest(request_id='q', paper_id='p', question='Explain image', images=[{'data_url':PNG}]*4)
+        AgentRunRequest(request_id='q', paper_id='p', question='Explain image', images=[{'data_url':PNG}]*(MAX_ATTACHED_IMAGES+1))
 
 
 async def finish(req):
@@ -311,3 +310,257 @@ async def test_agent_like_dislike_persists_and_surfaces_in_admin_feedback(paper)
             assert admin_after_clear['summary']['total'] == 0
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("instruction", [
+    "Explain this more simply for someone with no background.",
+    "Giải thích lại dễ hiểu hơn cho người mới.",
+])
+async def test_simplification_uses_previous_topic_for_retrieval_and_prior_answer_for_context(
+    paper, monkeypatch, instruction
+):
+    from backend.app.agent import self_healing
+    from backend.app.providers.client import LLMClient
+
+    first = await finish(AgentRunRequest(request_id="topic", paper_id=paper,
+                                         question="How does self-attention replace recurrence?"))
+    original = LLMClient.stream_markdown
+    retrieve = self_healing.retrieve_hybrid
+    queries, prompts = [], []
+
+    async def capture_retrieval(*args, **kwargs):
+        queries.append(kwargs)
+        return await retrieve(*args, **kwargs)
+
+    async def capture_stream(self, model, messages, **kwargs):
+        prompts.append(str(messages))
+        return await original(self, model, messages, **kwargs)
+
+    monkeypatch.setattr(self_healing, "retrieve_hybrid", capture_retrieval)
+    monkeypatch.setattr(LLMClient, "stream_markdown", capture_stream)
+    result = await finish(AgentRunRequest(request_id="simplify", paper_id=paper, chat_id=first.chat_id,
+                                          question=instruction))
+    assert result.answer_blocks and queries and prompts, result.error_message
+    assert all("self-attention" in hit["query"] and instruction not in str(hit) for hit in queries)
+    assert first.answer_blocks[0].text[:40] in prompts[0]
+    assert "everyday language" in prompts[0] and instruction in prompts[0]
+    assert all(instruction.lower() not in step.message.lower() for step in result.step_progress)
+
+
+def test_simplification_does_not_replace_an_explicit_new_topic():
+    from backend.app.agent.scope import simplification_plan
+    req = AgentRunRequest(request_id="change", paper_id="p", question="Explain Figure 4 more simply",
+                          history=[{"role": "user", "content": "Explain Figure 1"}])
+    assert simplification_plan(req, "A paper") is None
+    req.history.append({"role": "user", "content": "Make that simpler"})
+    req.question = "Explain this in plain English"
+    assert simplification_plan(req, "A paper").paper_query == "Explain Figure 1"
+
+
+def test_simplification_plan_returns_none_on_empty_history():
+    from backend.app.agent.scope import simplification_plan
+    req = AgentRunRequest(request_id="empty", paper_id="p", question="Explain this more simply for someone with no background", history=[])
+    assert simplification_plan(req, "A paper") is None
+
+
+@pytest.mark.asyncio
+async def test_repeated_style_followups_preserve_turn1_topic(paper, monkeypatch):
+    from backend.app.agent import self_healing
+
+    first = await finish(AgentRunRequest(
+        request_id="chain-1", paper_id=paper,
+        question="How does self-attention replace recurrence?",
+    ))
+    second = await finish(AgentRunRequest(
+        request_id="chain-2", paper_id=paper, chat_id=first.chat_id,
+        question="Explain this more simply for someone with no background.",
+    ))
+    third = await finish(AgentRunRequest(
+        request_id="chain-3", paper_id=paper, chat_id=first.chat_id,
+        question="Make it even shorter.",
+    ))
+    assert second.answer_blocks and third.answer_blocks
+
+    # Now ask a 4th style follow-up and verify Turn 1's topic is still retained in conversation_history & retrieval.
+    retrieve = self_healing.retrieve_hybrid
+    queries = []
+
+    async def capture_retrieval(*args, **kwargs):
+        queries.append(kwargs)
+        return await retrieve(*args, **kwargs)
+
+    monkeypatch.setattr(self_healing, "retrieve_hybrid", capture_retrieval)
+    fourth = await finish(AgentRunRequest(
+        request_id="chain-4", paper_id=paper, chat_id=first.chat_id,
+        question="Nói lại ngắn gọn dễ hiểu hơn đi",
+    ))
+    assert fourth.answer_blocks and queries
+    assert any("self-attention" in q.get("query", "").lower() for q in queries)
+    assert any(step.message == "Checked the conversation context." for step in second.step_progress)
+    assert any(step.message == "Đã kiểm tra ngữ cảnh hội thoại." for step in fourth.step_progress)
+
+
+@pytest.mark.asyncio
+async def test_non_simplify_paraphrase_defers_fast_plan_and_preserves_facets(paper, monkeypatch):
+    from backend.app.agent import scope, self_healing
+    from backend.app.providers.client import LLMClient
+
+    history = [
+        {"role": "user", "content": "How does self-attention replace recurrence?"},
+        {"role": "assistant", "content": "Self-attention relates all positions directly without sequential recurrence."},
+    ]
+    for q in (
+        "Explain this more simply for someone with no background.",
+        "Could you break that down without the math?",
+    ):
+        req = AgentRunRequest(request_id="defer", paper_id=paper, question=q, history=history)
+        assert scope.fast_plan_normal_question(req, "Attention Is All You Need") is None
+
+    assert scope.simplification_plan(
+        AgentRunRequest(request_id="fig", paper_id=paper, question="Explain Figure 4 more simply", history=history),
+        "Attention Is All You Need",
+    ) is None
+    assert scope.simplification_plan(
+        AgentRunRequest(request_id="loop", paper_id=paper, question="Make the training loop shorter", history=history),
+        "Attention Is All You Need",
+    ) is None
+
+    facets = self_healing._reading_facets(
+        "How does self-attention replace recurrence? Explain this more simply for someone with no background.",
+        20,
+    )
+    assert facets and "analogy" in facets[0]
+
+    # Verify plan_research receives full prior topic in scope_payload when generate_bounded is stubbed.
+    async def fake_generate_bounded(router, gateway, messages, *args, **kwargs):
+        return {
+            "research_plan": {
+                "scope": "paper",
+                "intent": "analysis",
+                "skills": ["explain"],
+                "paper_query": "self-attention replaces recurrence",
+                "resolved_question": "Explain how self-attention replaces recurrence simply",
+                "language": "en",
+            }
+        }
+
+    monkeypatch.setattr(scope, "generate_bounded", fake_generate_bounded)
+    gw = LLMClient()
+    req = AgentRunRequest(
+        request_id="plan-stub", paper_id=paper,
+        question="Could you break that down without the math?",
+        history=history,
+    )
+    plan = await scope.plan_research(req, "Attention Is All You Need", ModelRouter(), gw, 9_999_999_999.0, "owner", "run_stub")
+    assert plan.scope == "paper"
+    assert "self-attention" in plan.paper_query.lower()
+    assert any("self-attention" in h["content"].lower() for h in gw.scope_payload["history"])
+
+
+@pytest.mark.asyncio
+async def test_get_run_excludes_images_column_and_422_strips_image_data_urls(paper):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.core.security import get_current_user
+    from backend.app.agent import runs
+
+    res = await finish(AgentRunRequest(request_id="no-img-col", paper_id=paper, question="Summarize contributions"))
+    fetched = runs.get_run(res.run_id, "owner")
+    assert fetched is not None and fetched.run_id == res.run_id
+
+    app.dependency_overrides[get_current_user] = lambda: "owner"
+    try:
+        with TestClient(app) as client:
+            secret_b64 = "data:image/png;base64,SENSITIVE_BASE64_PAYLOAD_MARKER"
+            resp = client.post("/api/v1/agent/runs", json={
+                "request_id": "bad-422",
+                "paper_id": paper,
+                "question": "",
+                "images": [{"name": "chart.png", "data_url": secret_b64}],
+            })
+            assert resp.status_code == 422
+            assert "SENSITIVE_BASE64_PAYLOAD_MARKER" not in resp.text
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_one_sentence_vi_overview_never_echoes_question_and_disables_followups(paper):
+    from backend.app.agent import scope, skills
+
+    q = "giải thích cho tôi về paper này bằng 1 câu"
+    plan = scope.fast_plan_normal_question(
+        AgentRunRequest(request_id="vi-1sent-fast", paper_id=paper, question=q),
+        "Attention Is All You Need",
+    )
+    assert plan is not None
+    assert plan.follow_up_policy == "none"
+    assert plan.depth == "concise"
+    assert "abstract" in plan.paper_query.lower() and "main contribution" in plan.paper_query.lower()
+    assert skills.resolve_workflow(q).depth == "concise"
+    assert scope.simplification_plan(
+        AgentRunRequest(request_id="vi-1sent-sim", paper_id=paper, question=q, history=[{"role": "user", "content": "prev"}]),
+        "Attention Is All You Need",
+    ) is None
+
+    res = await finish(AgentRunRequest(request_id="vi-1sent-run", paper_id=paper, question=q))
+    assert res.answer_blocks
+    assert res.follow_ups == []
+    assert all(
+        "«" not in step.message and ".." not in step.message and "giải thích cho tôi" not in step.message.lower()
+        for step in (res.step_progress or [])
+    )
+
+
+@pytest.mark.asyncio
+async def test_multiturn_vi_en_followups_filter_followups_and_vi_figure_ack(paper):
+    from backend.app.agent import scope, self_healing
+
+    history = [
+        {"role": "user", "content": "How does self-attention replace recurrence?"},
+        {"role": "assistant", "content": "Self-attention connects all tokens directly in parallel."},
+    ]
+    for q in (
+        "tại sao phương pháp lại làm như vậy",
+        "còn độ phức tạp thì sao?",
+        "what about memory overhead?",
+    ):
+        assert scope.fast_plan_normal_question(
+            AgentRunRequest(request_id="defer-fu", paper_id=paper, question=q, history=history),
+            "Attention Is All You Need",
+        ) is None
+
+    for q in (
+        "Giải thích lại bằng 1 câu",
+        "Giải thích ngắn gọn bằng 1 câu",
+        "Tóm tắt lại trong 1 câu",
+        "Summarize that in one sentence",
+    ):
+        sp = scope.simplification_plan(
+            AgentRunRequest(request_id="sim-1sent", paper_id=paper, question=q, history=history),
+            "Attention Is All You Need",
+        )
+        assert sp is not None and "self-attention" in sp.paper_query.lower()
+
+    filtered = self_healing._filter_follow_ups(
+        [
+            "How does self-attention replace recurrence?",  # duplicates prior user turn
+            "Write Python code to reproduce self-attention?",  # code request
+            "Not a question",  # missing '?'
+            "What is the complexity of multi-head attention compared to CNNs?",
+            "what is the complexity of multi-head attention compared to cnns?",  # case-insensitive duplicate
+            "How do positional encodings preserve token order?",
+            "A third valid question that should be trimmed by cap?",
+        ],
+        "Explain attention heads",
+        history,
+    )
+    assert filtered == [
+        "What is the complexity of multi-head attention compared to CNNs?",
+        "How do positional encodings preserve token order?",
+    ]
+
+    vi_fig = await finish(AgentRunRequest(request_id="vi-fig-1", paper_id=paper, question="Giải thích Hình 1 giúp tôi"))
+    ack = next(step for step in (vi_fig.step_progress or []) if step.event_type == "acknowledgment")
+    assert ack.message == "Đã xác định Hình 1 trong câu hỏi."

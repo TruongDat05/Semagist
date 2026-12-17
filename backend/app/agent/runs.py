@@ -13,11 +13,13 @@ run-retention period does not automatically prune these saved conversations.
 """
 
 import asyncio
+from backend.app import policy as rights
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 import hashlib
 import json
 import logging
+import re
 import uuid
 import time
 import weakref
@@ -109,12 +111,19 @@ def conversation_history(chat_id, owner_id, question):
     """Keep the full transcript in SQLite; select relevant old turns plus recency."""
     if not chat_id:
         return []
+    from backend.app.agent.scope import is_simplification_style
     from backend.app.retrieval.bm25 import LuceneBM25, tokenize_text
-    rows = get_connection().execute("SELECT question, answer_blocks FROM runs WHERE chat_id = ? AND owner_id = ? AND status IN ('completed', 'partial', 'needs_clarification') ORDER BY created_at", (chat_id, owner_id)).fetchall()
+    rows = get_connection().execute("SELECT question, answer_blocks FROM runs WHERE chat_id = ? AND owner_id = ? AND status IN ('completed', 'partial', 'needs_clarification') ORDER BY created_at, rowid", (chat_id, owner_id)).fetchall()
     turns = [(r["question"], "\n\n".join(b["text"] for b in json.loads(r["answer_blocks"] or "[]"))) for r in rows if r["question"]]
     if not turns:
         return []
-    selected = set(range(max(0, len(turns)-2), len(turns)))
+    recent = range(max(0, len(turns)-2), len(turns))
+    selected = set(recent)
+    if len(turns) > 2 and all(is_simplification_style(turns[i][0]) for i in recent):
+        for i in range(len(turns) - 3, -1, -1):
+            if not is_simplification_style(turns[i][0]):
+                selected.add(i)
+                break
     corpus = [tokenize_text(q + " " + a) for q,a in turns]
     if any(corpus):
         scores = LuceneBM25(corpus).get_scores(tokenize_text(question))
@@ -133,11 +142,13 @@ def get_chat_state(chat_id, owner_id):
     row = get_connection().execute("SELECT * FROM conversations WHERE chat_id = ? AND owner_id = ?", (chat_id, owner_id)).fetchone()
     if not row:
         return {}
+    from backend.app.credits import is_admin_owner
     limit = max(int(row["token_limit"] or 0), chat_token_limit_for_owner(owner_id))
     used = int(row["tokens_used"] or 0)
+    unlimited = is_admin_owner(owner_id)
     return {"chat_id": chat_id, "tokens_used": used, "token_limit": limit,
             "usage_estimated": bool(row["usage_estimated"]),
-            "chat_exhausted": used >= limit or (bool(row["exhausted"]) and used >= limit)}
+            "chat_exhausted": False if unlimited else (used >= limit or (bool(row["exhausted"]) and used >= limit))}
 
 
 def settle_run_usage(run_id, owner_id, router):
@@ -222,6 +233,68 @@ def row_to_run_response(row: Any) -> AgentRunResponse:
 
 
 
+async def _refine_conversation_title_bg(
+    owner_id: str,
+    chat_id: str,
+    run_id: str,
+    question: str,
+    paper_title: str,
+    language: str,
+) -> None:
+    """Fire-and-forget Turn-1 thematic title refiner (0ms latency impact on response)."""
+    try:
+        from backend.app.core.config import get_settings
+        from backend.app.conversation_titles import clean_title
+        from backend.app.providers.client import LLMClient
+
+        settings = get_settings()
+        if settings.mock_providers or not chat_id or not question.strip():
+            return
+        lang_hint = "Vietnamese" if language == "vi" else "the same language as the user's question"
+        prompt = (
+            f"Create a concise 3-to-7-word thematic topic title in {lang_hint} for a research conversation "
+            f"about this paper.\n"
+            f"Rules:\n"
+            f"- Summarize the topic/theme; NEVER copy the user's question verbatim and NEVER end with a question mark.\n"
+            f"- Return ONLY the plain title text with no quotes, markdown, or prefix.\n"
+            f"Paper: {(paper_title or '')[:160]}\n"
+            f"User question: {question[:300]}"
+        )
+        client = LLMClient()
+        client.owner_id = owner_id
+        client.run_id = run_id
+        client.request_id = f"{run_id}:title"
+        client.expected_stage = "conversation_title"
+        resp = await asyncio.wait_for(
+            client.stream_markdown(
+                model=settings.models.generator,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=128,
+                enable_reasoning=False,
+                timeout_seconds=8.0,
+            ),
+            timeout=9.0,
+        )
+        raw = (resp.get("text") or "").strip()
+        refined = clean_title(raw.splitlines()[0] if raw else "").rstrip("?.! ")
+        norm_q = " ".join(question.lower().rstrip("?.! ").split())
+        if not refined or len(refined) < 4 or refined.lower() == norm_q:
+            return
+        with transaction() as conn:
+            first_row = conn.execute(
+                "SELECT run_id FROM runs WHERE chat_id=? AND owner_id=? ORDER BY created_at, rowid LIMIT 1",
+                (chat_id, owner_id),
+            ).fetchone()
+            if first_row and first_row["run_id"] == run_id:
+                conn.execute(
+                    "UPDATE conversations SET title=? WHERE chat_id=? AND owner_id=?",
+                    (refined, chat_id, owner_id),
+                )
+    except Exception:
+        return
+
+
+@rights.worker()
 async def _execute_run_worker(
     run_id: str,
     req: AgentRunRequest,
@@ -290,19 +363,31 @@ async def _execute_run_worker(
 
         from backend.app.core.config import get_settings
         async with asyncio.timeout(remaining_seconds):
-            from backend.app.agent.scope import plan_research, REFUSALS
+            for paper_id in (req.paper_id, *req.comparison_paper_ids):
+                rights.owned(paper_id, owner_id, "cache", "index", "ai", "external", "quote", "embed")
+            from backend.app.agent.scope import fast_plan_normal_question, plan_research, REFUSALS
             from backend.app.agent.model_router import ModelRouter
             from backend.app.providers.client import LLMClient
             from backend.app.cache.paper_store import get_paper_status, get_paper_chunks, get_bm25_index
             from backend.app.user_state import personal_evidence, remember_result, memory_context
             from backend.app.agent.research import RESEARCH_FIELDS, research_settings, supplemental_sources
             from functools import partial
-            personal_sources = personal_evidence(owner_id, req.question, req.paper_id)
+            from backend.app.agent.scope import context_acknowledgment, paper_part_of_mixed_request, simplification_plan
+            paper_part = paper_part_of_mixed_request(req.question)
+            if paper_part:
+                req = req.model_copy(update={'question': paper_part})
+            paper_title = get_paper_status(req.paper_id, owner_id).title
+            followup = simplification_plan(req, paper_title)
+            topic = followup.paper_query if followup else req.question
+            personal_sources = personal_evidence(owner_id, topic, req.paper_id)
             supplied_memory_ids = {source.passage_id for source in personal_sources}
             chat = get_chat_state(req.chat_id, owner_id)
             settings = get_settings()
             chat_limit = chat.get("token_limit") or chat_token_limit_for_owner(owner_id)
-            router, gateway = ModelRouter(token_budget=chat_limit - chat.get("tokens_used", 0), settings=settings), LLMClient()
+            deep_research = bool(req.deep_research)
+            router = ModelRouter(token_budget=chat_limit - chat.get("tokens_used", 0),
+                                 settings=settings, deep_research=deep_research)
+            gateway = LLMClient()
             gateway.owner_id, gateway.request_id, gateway.run_id = owner_id, req.request_id, run_id
             started = time.monotonic()
             deadline = time.monotonic() + remaining_seconds
@@ -330,38 +415,69 @@ async def _execute_run_worker(
             def _warm_paper_cache():
                 loaded = get_paper_chunks(req.paper_id, owner_id)
                 bm25 = get_bm25_index(req.paper_id, owner_id)
-                top_bm25 = [c for c, _ in bm25.search(req.question, top_k=3)] if bm25 and len(loaded) > 4 else []
+                top_bm25 = [c for c, _ in bm25.search(topic, top_k=3)] if bm25 and len(loaded) > 4 else []
                 return loaded, top_bm25
             warm_chunks, top_bm25 = await asyncio.to_thread(_warm_paper_cache)
             seen_warm = {c.parent_passage_id for c in warm_chunks[:4]}
             context_chunks = [*warm_chunks[:4], *[c for c in top_bm25 if c.parent_passage_id not in seen_warm][:2]]
-            paper_excerpt = "\n".join(c.text for c in context_chunks if c.text.strip())[:1500]
+            excerpt_limit = 900 if deep_research else 700
+            paper_excerpt = "\n".join(c.text for c in context_chunks if c.text.strip())[:excerpt_limit]
             notes_ctx = memory_context(personal_sources)
             scope_context = "\n\n".join(part for part in (notes_ctx, f"Open paper opening excerpt:\n{paper_excerpt}" if paper_excerpt else "") if part)
             from backend.app.retrieval.figures import figure_number, requested_figures
-            if not req.images and requested_figures(req.question):
+            if not req.images and requested_figures(topic):
                 figure_inventory = list(dict.fromkeys(figure_number(c) for c in warm_chunks if figure_number(c)))
                 scope_context = 'Open paper figure index (not uploaded attachments): ' + ', '.join('Figure '+n for n in figure_inventory[:30]) + '\n\n' + scope_context
             if attachment_spans:
                 scope_context = '\n\n'.join(s.text for s in attachment_spans) + '\n\n' + scope_context
-            planned_label = "Research workflow selected."
-            with operation(handle_event, 'checking_scope', 'Analyzing question intent & strategy…',
-                           completed=lambda: planned_label):
-                plan = await plan_research(req.model_copy(update={'images': []}), get_paper_status(req.paper_id, owner_id).title,
-                                           router, gateway, deadline, owner_id, run_id,
-                                           scope_context, attachment_count=len(req.images))
+            with operation(handle_event, 'checking_scope', 'Checking the question and paper context…',
+                           completed=lambda: 'Checked the question and paper context.'):
+                # True V2 MetaHarness 3-tier orchestration:
+                # Tier 0: 0ms deterministic fast-path for unambiguous single-paper Normal queries.
+                # Tier 1: optional configured decision model for borderline, visual, ideation, or Deep queries.
+                # Tier 2: LLM plan_research ONLY when Decider defers (refusal/clarify/anaphoric history/comparison).
+                plan = followup or (
+                    fast_plan_normal_question(req, paper_title, attachment_count=len(req.images))
+                    if (not settings.mock_providers and not deep_research)
+                    else None
+                )
+                if plan is None:
+                    from backend.app.agent.decision import orchestrate_with_decider
+                    decided_plan, _decider_probs = await orchestrate_with_decider(
+                        req,
+                        paper_title,
+                        paper_excerpt,
+                        owner_id=owner_id,
+                        run_id=run_id,
+                        attachment_count=len(req.images),
+                        deep_research=deep_research,
+                    )
+                    if decided_plan is not None:
+                        plan = decided_plan
+                    else:
+                        plan = await plan_research(req.model_copy(update={'images': []}), paper_title,
+                                                   router, gateway, deadline, owner_id, run_id,
+                                                   scope_context, attachment_count=len(req.images))
                 from backend.app.conversation_titles import save_conversation_title
                 try:
                     with transaction() as title_conn:
                         save_conversation_title(title_conn,owner_id,req.chat_id,run_id,plan.conversation_title)
                 except Exception as title_error:
                     logging.getLogger(__name__).warning('Conversation title skipped (error_type=%s).',type(title_error).__name__)
+                if (
+                    not settings.mock_providers
+                    and not getattr(req, 'history', None)
+                    and plan.scope not in {'refuse', 'clarify'}
+                ):
+                    asyncio.create_task(
+                        _refine_conversation_title_bg(
+                            owner_id, req.chat_id, run_id, req.question, paper_title, plan.language
+                        )
+                    )
                 # English routing keywords also retrieve multilingual research notes.
                 personal_sources = personal_evidence(owner_id,
-                    req.question + ' ' + plan.resolved_question + ' ' + plan.paper_query, req.paper_id)
+                    topic + ' ' + plan.resolved_question + ' ' + plan.paper_query, req.paper_id)
                 supplied_memory_ids.update(source.passage_id for source in personal_sources)
-                if plan.scope not in {'refuse', 'clarify'}:
-                    planned_label = f"Strategy: {plan.workflow(req.question).strategy_label}"
             if req.images and not attachment_spans:
                 clearer = {
                     'vi': 'Tôi không đọc rõ hình ảnh đính kèm. Bạn có thể gửi ảnh rõ hơn hoặc cắt phần cần hỏi không?',
@@ -381,21 +497,24 @@ async def _execute_run_worker(
                     answer_blocks=[AnswerBlock(text=plan.clarifying_question)],serving_model=router.get_active_model())
             else:
                 workflow = plan.workflow(req.question)
-                acknowledgment = plan.acknowledgment.strip()
-                if not acknowledgment:
-                    focus = (plan.paper_query or req.question).strip()[:180]
-                    acknowledgment = {
-                        'vi': f'Tôi sẽ tìm các đoạn liên quan đến «{focus}» và đối chiếu nguồn trước khi giải thích.',
-                        'fr': f'Je vais rechercher les passages sur « {focus} » et vérifier les sources avant de répondre.',
-                        'de': f'Ich suche nach relevanten Textstellen zu „{focus}“ und prüfe die Quellen vor der Antwort.',
-                        'zh': f'我将检索与“{focus}”相关的段落并在回答前核对文献依据。',
-                        'es': f'Buscaré los pasajes relevantes sobre «{focus}» y verificaré las fuentes antes de responder.',
-                        'en': f'I’ll locate the passages relevant to “{focus}” and check the sources before explaining.',
-                    }.get(plan.language, f'I’ll locate the passages relevant to “{focus}” and check the sources before explaining.')
+                figures = requested_figures(topic)
+                db_history = conversation_history(req.chat_id, owner_id, plan.resolved_question or topic) if req.chat_id else []
+                from backend.app.agent.scope import _FAST_ANAPHORA_RE, _FAST_STYLE_FOLLOWUP_RE
+                is_ctx_followup = bool(
+                    db_history and (followup or _FAST_ANAPHORA_RE.search(req.question) or _FAST_STYLE_FOLLOWUP_RE.search(req.question))
+                )
+                if is_ctx_followup:
+                    acknowledgment = ('Đã kiểm tra ngữ cảnh hội thoại.' if plan.language == 'vi'
+                                      else 'Checked the conversation context.')
+                elif figures:
+                    acknowledgment = (f'Đã xác định Hình {figures[0]} trong câu hỏi.' if plan.language == 'vi'
+                                      else f'Identified Figure {figures[0]} in the question.')
+                else:
+                    acknowledgment = context_acknowledgment(plan.language)
+                acknowledgment = re.sub(r'(?<!\.)\.{2}$', '.', acknowledgment.strip())
                 handle_event({'type': 'acknowledgment', 'state': 'acknowledgment', 'phase': 'completed', 'message': acknowledgment})
-                deep_research = bool(getattr(req, 'deep_research', False))
                 resolved_settings = research_settings(settings, workflow.depth, deep_research=deep_research)
-                router.settings = resolved_settings
+                router.configure_for_mode(resolved_settings, deep_research=deep_research)
                 deadline = min(deadline, started + resolved_settings.limits.turn_timeout_seconds)
                 if deep_research:
                     # Let the controller retain its last verified snapshot and
@@ -425,14 +544,20 @@ async def _execute_run_worker(
                     workflow=workflow, paper_facets=plan.paper_facets,
                     supplemental_spans=[*attachment_spans, *paper_figure_spans],
                     source_notices=[*(['Image observations are machine-interpreted attachment evidence, not verified quotations from the paper.'] if attachment_spans else []), *figure_notices],
-                    conversation_context=conversation_history(req.chat_id, owner_id, req.question) if req.chat_id else [],
+                    conversation_context=db_history,
                     user_memory=memory_context(personal_sources),
                     supplemental_retrieval=partial(supplemental_sources, req, plan, owner_id, run_id,
                                                    deadline, handle_event, workflow=workflow),
-                    stream_tokens=not deep_research,
+                    stream_tokens=True,
                     deep_research=deep_research,
                     read_complete_source=deep_research and plan.source_scope=='current_and_supplied' and not attachment_spans,
                     follow_up_policy=plan.follow_up_policy)
+                if paper_part:
+                    notice = {
+                        'vi': 'Mình không thể viết, sửa hoặc chạy mã theo yêu cầu.',
+                        'fr': 'Je ne peux pas écrire, modifier ou exécuter le code demandé.',
+                    }.get(plan.language, 'I can’t write, modify or run the requested code.')
+                    result.answer_blocks.append(AnswerBlock(text=notice))
 
         cursor = conn.execute(
             "SELECT status FROM runs WHERE run_id = ? AND owner_id = ?",
@@ -442,6 +567,7 @@ async def _execute_run_worker(
         if row and row["status"] == RunState.CANCELLED.value:
             return
 
+        rights.recheck()
         handle_event({'type': 'completion', 'state': 'completion', 'phase': 'completed', 'message': 'Research finished.'})
         finish_time = datetime.now(timezone.utc).isoformat()
         blocks_json = json.dumps([b.model_dump() for b in result.answer_blocks])
@@ -593,6 +719,7 @@ async def create_or_get_run(
     paper = get_paper_status(req.paper_id, owner_id)
     if not paper:
         raise HTTPException(404, "Paper not found or unauthorized")
+    rights.require(paper.arxiv_id + paper.version, "cache", "index", "ai", "external", "quote", "embed")
     if not paper.lexical_ready:
         raise HTTPException(409, "Paper is not ready")
     from backend.app.agent.research import request_fingerprint_payload, research_settings, RESEARCH_FIELDS
@@ -605,6 +732,7 @@ async def create_or_get_run(
         other = get_paper_status(other_id, owner_id)
         if not other:
             raise HTTPException(404, 'Comparison paper not found or unauthorized')
+        rights.require(other.arxiv_id + other.version, "cache", "index", "ai", "external", "quote", "embed")
         if not other.lexical_ready:
             raise HTTPException(409, 'Comparison paper is not ready')
 
@@ -740,7 +868,10 @@ def get_run(run_id: str, owner_id: str) -> Optional[AgentRunResponse]:
     """Retrieve owner-scoped run response by run_id."""
     conn = get_connection()
     cursor = conn.execute(
-        "SELECT * FROM runs WHERE run_id = ? AND owner_id = ?",
+        """SELECT run_id, owner_id, paper_id, status, retrieval_mode, retrieval_fallback_reason,
+                  limitations, answer_blocks, evidence_ids, step_progress, error_message,
+                  follow_ups, answering_metadata, chat_id, research_options
+           FROM runs WHERE run_id = ? AND owner_id = ?""",
         (run_id, owner_id),
     )
     row = cursor.fetchone()

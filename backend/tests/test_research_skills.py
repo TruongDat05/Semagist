@@ -37,7 +37,7 @@ def test_extension_request_can_compose_literature_comparison_ideas_and_experimen
 @pytest.mark.parametrize('fields', [
     {'skills': ['unsupported']},
     {'paper_facets': ['objective', 'proof', 'evaluation', 'limitation']},
-    {'external_targets': ['2205.14135', '2307.08691', '1706.03762', '2004.05150', '2001.04451']},
+    {'external_targets': ['2205.14135', '2307.08691', '1706.03762', '2004.05150', '2001.04451', 'a', 'b']},
 ])
 def test_scope_validates_tool_input_budget(fields):
     with pytest.raises(ValidationError):

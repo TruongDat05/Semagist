@@ -1,6 +1,6 @@
 """Validate source bindings and deterministically release supported assertions.
 
-The model's verdict is algorithm output, not independent evidence of correctness.
+A model verdict alone cannot establish correctness.
 """
 import re
 from backend.app.agent.schemas import AnswerBlock, RunState, VerificationReport
@@ -197,15 +197,26 @@ def valid_recovery_queries(report, draft, view, question):
 def _discloses_missing_evidence(text: str) -> bool:
     """Detect explicit missing-evidence or abstention statements after stripping Markdown emphasis."""
     plain = re.sub(r'[*_`]+', '', text or '').lower()
+    # An omitted premise in a task or model response can itself be the
+    # reported finding. Exclude only those constructions, not the rest of
+    # the sentence: a genuine gap can follow immediately after them.
+    plain = re.sub(
+        r'\b(?:đề bài|tác vụ|đề toán|câu hỏi|prompt|checklist|mô hình|người giải)\s+'
+        r'không\s+(?:nêu|đề cập|cung cấp)\b'
+        r'|\b(?:tiền đề|giả định|điều kiện)\s+không (?:được )?nêu\b'
+        r'|\b(?:bài này|bài báo|nghiên cứu|tác giả) không tìm thấy bằng chứng (?:rằng|cho thấy)\b'
+        r'|\b(?:mà|nhưng)\s+không nêu (?:rõ )?(?:rằng )?(?:giả định|tiền đề)\b',
+        ' ', plain,
+    )
     patterns = (
         r'\b(?:does|do|did)\s+not\s+(?:report|state|specify|mention|include|provide|evaluate|disclose|contain|name|identify|crown)\b',
         r'\b(?:is|are|was|were)\s+not\s+(?:reported|stated|specified|mentioned|provided|included|present|disclosed|available|measured)\b',
         r'\b(?:reports?|contains?|provides?|includes?|gives?)\s+no\b',
         r'\bnot\s+enough\s+(?:checked\s+)?evidence\b',
         r'\bno\s+(?:evidence|mention|results?|data)\s+(?:was\s+found|is\s+reported|in\s+the\s+(?:provided|supplied)\s+passages)\b',
-        r'\bcannot\s+(?:be\s+)?(?:determined|verified|answered|given|established|name|determine)\b',
+        r'\bcannot\s+(?:be\s+)?(?:determined|verified|answered|given|established|establish|name|determine)\b',
         r'không\s+(?:báo\s+cáo|nêu|đề\s+cập|cung\s+cấp|có\s+thông\s+tin|có\s+bằng\s+chứng|đủ\s+bằng\s+chứng|tìm\s+thấy|ghi\s+nhận)',
-        r'bài\s+báo\s+không\b|không\s+được\s+(?:báo\s+cáo|nêu|đề\s+cập|đánh\s+giá|công\s+bố)|không\s+thể\s+(?:xác\s+định|kết\s+luận|nêu|trả\s+lời)',
+        r'bài\s+báo\s+không\s+(?:cho biết|đo lường|đánh giá|công bố|chỉ rõ)\b|không\s+được\s+(?:báo\s+cáo|nêu|đề\s+cập|đánh\s+giá|công\s+bố)|không\s+thể\s+(?:xác\s+định|kết\s+luận|nêu|trả\s+lời)',
     )
     return any(re.search(pattern, plain) for pattern in patterns)
 
@@ -228,6 +239,52 @@ def _localized_abstention_message(language: str, *, empty_view: bool = False) ->
     }.get(language, 'Not enough evidence was found in the passages checked to answer this question.')
 
 
+_AMBIGUOUS_LATEX_COMMANDS = frozenset({
+    'beta', 'bar', 'bm', 'bf', 'big', 'Big', 'bigg', 'Bigg', 'binom', 'bot', 'bullet', 'begin', 'bmod',
+    'frac', 'forall', 'flat', 'fbox',
+    'nabla', 'neq', 'ne', 'nu', 'norm', 'notin', 'not', 'ni', 'neg', 'nexists',
+    'rho', 'rightarrow', 'Rightarrow', 'right', 'rangle', 'rceil', 'rfloor', 'rm', 'ref',
+    'tau', 'theta', 'Theta', 'times', 'tilde', 'to', 'text', 'textbf', 'textit', 'top', 'triangle', 'tanh', 'tfrac',
+})
+_JSON_BACKSLASH_WORD_RE = re.compile(r'(\\+)([a-zA-Z]+)')
+
+
+def _repair_json_latex_escapes(raw_json: str) -> str:
+    """Protect unescaped LaTeX backslashes (e.g. \\beta, \\tau, \\frac, \\alpha) before json.loads.
+
+    Preserves legitimate JSON escapes (\\n, \\t, \\r, \\uXXXX) while preventing
+    LaTeX commands like \\beta from decoding into ASCII backspace (\\x08) + 'eta'.
+    """
+    def _replace(match: re.Match) -> str:
+        slashes, word = match.group(1), match.group(2)
+        if len(slashes) % 2 == 0:
+            return match.group(0)
+        first = word[0]
+        if first in ('b', 'f', 'n', 'r', 't'):
+            if word in _AMBIGUOUS_LATEX_COMMANDS:
+                return slashes + '\\' + word
+            return match.group(0)
+        if first == 'u' and len(word) >= 5 and re.fullmatch(r'u[0-9a-fA-F]{4}.*', word):
+            return match.group(0)
+        return slashes + '\\' + word
+
+    return _JSON_BACKSLASH_WORD_RE.sub(_replace, raw_json)
+
+
+def _discloses_missing_from_checked_context(text: str) -> bool:
+    """Detect explicit admissions anywhere in the answer that checked/provided passages omit requested material."""
+    plain = re.sub(r'[*_`]+', '', text or '').lower()
+    patterns = (
+        r'\b(?:provided|supplied|retrieved|checked|available)\s+(?:text|passages?|excerpts?|sources?)\s+'
+        r'(?:does|do)\s+not\s+(?:include|contain|provide|report|show|give|state|specify|spell\s+out|detail|present)\b',
+        r'\bnot\s+(?:included|present|shown|given|provided|found|spelled\s+out|detailed)\s+in\s+the\s+'
+        r'(?:provided|supplied|retrieved|checked|available)\s+(?:text|passages?|excerpts?|sources?)\b',
+        r'(?:các\s+)?đoạn\s+(?:trích|nguồn|văn)\s+(?:được\s+cung\s+cấp|đã\s+kiểm\s+tra|hiện\s+có)\s+'
+        r'không\s+(?:chứa|có|nêu|bao\s+gồm|cung\s+cấp|báo\s+cáo|trình\s+bày)',
+    )
+    return any(re.search(p, plain) for p in patterns)
+
+
 def _strip_trailing_control_tags(raw_text: str) -> tuple[str, list[str], str | None, list[str]]:
     """Strip trailing <follow_ups> and <answer_meta> blocks conservatively in either order."""
     import json
@@ -241,26 +298,46 @@ def _strip_trailing_control_tags(raw_text: str) -> tuple[str, list[str], str | N
         fu_match = re.search(r'<follow_ups>\s*(\[[\s\S]*?\])\s*</follow_ups>\s*$', text)
         if fu_match:
             text = text[:fu_match.start()].strip()
-            try:
-                parsed_fu = json.loads(fu_match.group(1))
-                if isinstance(parsed_fu, list):
-                    follow_ups = [str(item).strip() for item in parsed_fu if isinstance(item, str) and 4 <= len(item.strip()) <= 240][:3]
-            except Exception:
+            raw_fu = fu_match.group(1)
+            parsed_fu = None
+            for candidate in (_repair_json_latex_escapes(raw_fu), raw_fu):
+                try:
+                    parsed_fu = json.loads(candidate)
+                    break
+                except Exception:
+                    continue
+            if isinstance(parsed_fu, list):
+                follow_ups = [
+                    re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', str(item)).strip()
+                    for item in parsed_fu
+                    if isinstance(item, str) and 4 <= len(str(item).strip()) <= 240
+                ][:3]
+            else:
                 follow_ups = []
             continue
         am_match = re.search(r'<answer_meta>\s*(\{[\s\S]*?\})\s*</answer_meta>\s*$', text)
         if am_match:
             text = text[:am_match.start()].strip()
-            try:
-                parsed_meta = json.loads(am_match.group(1))
-                if isinstance(parsed_meta, dict):
-                    disp = parsed_meta.get('disposition')
-                    if disp in {'answered', 'partial', 'abstained'}:
-                        meta_disposition = disp
-                    raw_missing = parsed_meta.get('missing_details')
-                    if isinstance(raw_missing, list):
-                        meta_missing = [str(x).strip()[:160] for x in raw_missing if isinstance(x, str) and x.strip()][:6]
-            except Exception:
+            raw_am = am_match.group(1)
+            parsed_meta = None
+            for candidate in (_repair_json_latex_escapes(raw_am), raw_am):
+                try:
+                    parsed_meta = json.loads(candidate)
+                    break
+                except Exception:
+                    continue
+            if isinstance(parsed_meta, dict):
+                disp = parsed_meta.get('disposition')
+                if disp in {'answered', 'partial', 'abstained'}:
+                    meta_disposition = disp
+                raw_missing = parsed_meta.get('missing_details')
+                if isinstance(raw_missing, list):
+                    meta_missing = [
+                        re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', str(x)).strip()[:160]
+                        for x in raw_missing
+                        if isinstance(x, str) and x.strip()
+                    ][:6]
+            else:
                 meta_disposition = None
                 meta_missing = []
             continue
@@ -271,7 +348,99 @@ def _strip_trailing_control_tags(raw_text: str) -> tuple[str, list[str], str | N
     return text, follow_ups, meta_disposition, meta_missing
 
 
-def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = False, language: str = 'en'):
+def _bind_exact_sources(text, slots, view):
+    """Rebind only verbatim quotes or complete formulas within the same paper."""
+    papers = [s for s in view.spans if getattr(s, 'source_type', None) == 'paper']
+    by_id = {s.parent_passage_id: s.paper_id for s in papers if hasattr(s, 'parent_passage_id')}
+
+    def repair(m):
+        old = m['id']
+        if old not in by_id or not by_id[old]:
+            return m[0]
+        if m['slot']:
+            index = int(m['slot'])
+            if index >= len(slots) or slots[index].startswith('`'):
+                return m[0]
+            formula = slots[index]
+            formula = formula.strip('$') if formula.startswith('$') else formula[2:-2]
+            needle = re.sub(r'\s+', '', formula)
+            if len(needle) < 7 or '=' not in needle:
+                return m[0]
+            def matches(body):
+                return (re.sub(r'\s+', '', body).strip('$') == needle
+                        or any(re.sub(r'\s+', '', eq) == needle
+                               for eq in re.findall(r'[$]{1,2}([^$]+)[$]{1,2}', body)))
+        else:
+            def matches(body):
+                return m['quote'] in body
+        ids = {s.parent_passage_id for s in papers
+               if getattr(s, 'paper_id', None) == by_id[old] and matches(s.text)}
+        if len(ids) != 1:
+            return m[0]
+        return m[0][:m.start('id')-m.start()] + ids.pop() + ']'
+
+    return re.sub(r'(?:@@PROTECTED_(?P<slot>\d{1,6})@@|[“"](?P<quote>[^”"\n]{24,500})[”"])'
+                  r'\s*(?:Source:|Nguồn:)?\s*\[(?P<id>[\w.-]+)\](?!\()', repair, text)
+
+
+def _check_row_summary(text, slots):
+    """Rebuild an explicit reversed grouping immediately after a comparison table."""
+    def plain(value):
+        def unmask(m):
+            index = int(m[1])
+            return slots[index] if index < len(slots) else m[0]
+        return re.sub(r'@@PROTECTED_(\d{1,6})@@', unmask, value).strip(' *`$')
+
+    def correct(match):
+        groups = {}
+        labels = {}
+        for row in match['table'].splitlines()[2:]:
+            cells = [plain(c.strip()) for c in row.strip().strip('|').split('|')]
+            name = cells[0]
+            winners = [re.fullmatch(r'([\w.-]+)\s*>\s*([\w.-]+)', cell) for cell in cells[1:]]
+            winners = [m.groups() for m in winners if m]
+            if len(winners) != 1 or not re.fullmatch(r'[\w -]{2,50}', name) or name in labels:
+                return match[0]
+            labels[name] = winners[0]
+            groups.setdefault(winners[0], []).append(name)
+        if len(groups) != 2 or tuple(groups)[0] != tuple(groups)[1][::-1]:
+            return match[0]
+        sentence = plain(match['summary'])
+        if re.search(r'\b(?:except|excluding|ngoại trừ|trừ|không|not|if|nếu)\b', sentence, re.I):
+            return match[0]
+        directions = re.findall(r'([\w.-]+)\s*>\s*([\w-]+)', sentence)
+        if len(directions) != 1 or directions[0] not in groups:
+            return match[0]
+        if not any(re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', sentence, re.I)
+                   for name, winner in labels.items() if winner != directions[0]):
+            return match[0]
+        summary = '; '.join(f'{a} > {b}: {", ".join(names)}' for (a,b), names in groups.items())
+        refs = re.findall(r'\[[\w.-]+\]', match['summary'])
+        return match['table'] + '\n' + summary + (' ' + ' '.join(refs) if refs else '') + '.'
+
+    return re.sub(r'(?P<table>^\|[^\n]+\|\n\|[ :|-]+\|\n(?:\|[^\n]+\|\n){2,})'
+                  r'\n?(?P<summary>[^|#\n.!?]{1,260}(?:\.[\w\]]+)*[.!?]?(?=\s|$))',
+                  correct, text, flags=re.M)
+
+
+def _clean_vietnamese(text):
+    text = re.sub(r'\bhayhay\b', 'hay', text)
+    text = re.sub(r'(:\*\*)(?=\w)', r'\1 ', text)
+    # Explicit integer counts can use grouped thousands. Leave ambiguous decimals alone.
+    text = re.sub(r'(?<![\w.,/])[1-9]\d{0,2}(?:,\d{3})+(?=\s+(?:tokens?|mẫu|tham số|hàng|bản ghi)\b)',
+                  lambda m: m[0].replace(',', ' '), text)
+    # Only unambiguous grouped decimals. Bare 1,234 may be a fractional value.
+    return re.sub(r'(?<![\w.,/])\d{1,3}(?:,\d{3})+\.\d+(?!\w|\.\d)',
+                  lambda m: m[0].replace(',', ' ').replace('.', ','), text)
+
+
+_RECOMMENDATION = (r'(?:#{1,5}\s+)?(?:\*\*)?(?:khuyến nghị|đề xuất(?: của tôi)?[:：]|'
+                   r'tôi đề xuất|mình đề xuất|recommendations?\b|I (?:recommend|propose)\b|'
+                   r'proposed experiment\b|thí nghiệm đề xuất)')
+
+
+def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = False,
+                             language: str = 'en', question: str = ''):
     """Deterministically verify inline [passage_id] citations and external URLs in streamed Markdown.
 
     Strips <follow_ups>/<answer_meta>, removes unverified citation tokens outside math blocks,
@@ -288,6 +457,13 @@ def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = Fal
         if getattr(s, 'source_url', None)
     }
     allowed_hosts = {urlsplit(u).netloc.lower() for u in allowed_urls if urlsplit(u).netloc}
+    # Permit only exact public repository links present in the paper text.
+    for span in view.spans:
+        if getattr(span, 'source_type', None) == 'paper':
+            allowed_urls.update(re.findall(
+                r'https://github\.com/[\w.-]+/[\w.-]*[\w-](?=[.,;:]?(?:\s|$|[)\]]))',
+                span.text,
+            ))
 
     # Mask fenced code and math blocks (including equation/align environments) before citation checks and paragraph splitting
     protected_slots: list[str] = []
@@ -298,10 +474,18 @@ def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = Fal
         return f"@@PROTECTED_{idx}@@"
 
     masked = re.sub(
-        r'```[\s\S]*?```|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\begin\{(?:equation|align|gather)\*?\}[\s\S]*?\\end\{(?:equation|align|gather)\*?\}|\\\([\s\S]*?\\\)|(?<!\$)\$[^$\n]+?\$(?!\$)',
+        r'```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\begin\{(?:equation|align|gather)\*?\}[\s\S]*?\\end\{(?:equation|align|gather)\*?\}|\\\([\s\S]*?\\\)|(?<!\$)\$[^$\n]+?\$(?!\$)',
         _mask_protected,
         text,
     )
+
+    masked = _check_row_summary(masked, protected_slots)
+    masked = _bind_exact_sources(masked, protected_slots, view)
+    if language == 'vi':
+        # Preserve citation identifiers, URLs and direct quotations byte for byte here.
+        masked = ''.join(part if i % 2 else _clean_vietnamese(part)
+                         for i, part in enumerate(re.split(r'(https?://\S+|\[[\w.-]+\]|“[^”\n]+”)', masked)))
+    masked = re.sub(r'(?<=[.!?])\s+(?=' + _RECOMMENDATION + r')', '\n\n', masked, flags=re.I)
 
     # Verify Markdown links [Title](url) against view URLs
     def _check_link(m):
@@ -346,26 +530,34 @@ def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = Fal
         )
 
     def _unmask(value: str) -> str:
-        return re.sub(r'@@PROTECTED_(\d+)@@', lambda m: protected_slots[int(m.group(1))], value)
+        return re.sub(r'@@PROTECTED_(\d{1,6})@@',
+                      lambda m: protected_slots[int(m[1])] if int(m[1]) < len(protected_slots) else m[0], value)
 
     # Segment on double newlines while protected math/code blocks remain atomic
     raw_sections = re.split(r'\n{2,}', cleaned_text)
     merged_sections: list[str] = []
     heading_only_re = re.compile(r'^(?:#{1,6}\s+[^\n]+(?:\n+#{1,6}\s+[^\n]+)*|---)$')
     math_token_only_re = re.compile(r'^(?:@@PROTECTED_\d+@@(?:\s*(?:Nguồn|Source)\s*:\s*\[[^\]]+\])?|(?:Nguồn|Source)\s*:\s*\[[^\]]+\])$', re.I)
+    table_source_re = re.compile(
+        r'(?:nguồn(?: số liệu| dữ liệu)?(?: và KTC)?|sources?|data sources?)\s*:\s*'
+        r'\[[\w.-]+\](?:\s*[,;]?\s*\[[\w.-]+\])*\.?', re.I,
+    )
     for sec in raw_sections:
         part = sec.strip()
         if not part:
             continue
         if merged_sections and heading_only_re.fullmatch(merged_sections[-1]):
             merged_sections[-1] = merged_sections[-1] + '\n\n' + part
+        elif (merged_sections and table_source_re.fullmatch(part)
+              and re.search(r'(?m)^\|?\s*:?-{3,}:?\s*\|\s*:?-{3,}', merged_sections[-1])):
+            # A labelled source line belongs to the preceding Markdown table.
+            merged_sections[-1] += '\n\n' + part
         elif merged_sections and math_token_only_re.fullmatch(part):
             # Keep standalone display equations and trailing source lines attached to their preceding claim/context.
             merged_sections[-1] = merged_sections[-1] + '\n\n' + part
         else:
             merged_sections.append(part)
-    # Restore protected math/code blocks
-    merged_sections = [_unmask(sec) for sec in merged_sections]
+    # Collect bindings while formulas and code are still masked.
 
     blocks: list[AnswerBlock] = []
     all_cited: list[str] = []
@@ -375,7 +567,13 @@ def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = Fal
         re.I,
     )
     grounded_exit_re = re.compile(
-        r'^#{1,4}\s+.*(?:grounded premise|closest precedent|finding|tiền đề|bối cảnh|references|phạm vi bằng chứng|limitations|scope caveat)',
+        r'^(?:#{1,4}\s+.*(?:grounded premise|closest precedent|finding|tiền đề|bối cảnh|references|phạm vi bằng chứng|limitations|scope caveat|lưu ý)|'
+        r'\*{0,2}(?:lưu ý|note\s*:|novelty\s+note|scope\s+caveat))',
+        re.I,
+    )
+    proposal_open_re = re.compile(
+        r'^(?:#{1,4}\s+.*(?:proposal|direction|hướng\s+\d+|đề\s+xuất)|'
+        r'\*{0,2}(?:research proposal|untested proposal|đề xuất nghiên cứu|proposition de recherche))',
         re.I,
     )
     for sec in merged_sections:
@@ -386,25 +584,27 @@ def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = Fal
             if cid not in all_cited:
                 all_cited.append(cid)
 
+        sec = _unmask(sec)
+        stripped_sec = sec.strip()
+        exited_to_grounded = bool(grounded_exit_re.match(stripped_sec))
         if allow_proposals:
-            if grounded_exit_re.match(sec.strip()):
+            if exited_to_grounded:
                 in_proposal_section = False
-            elif proposal_enter_re.search(sec):
+            elif proposal_enter_re.search(sec) or proposal_open_re.match(stripped_sec):
                 in_proposal_section = True
         else:
             in_proposal_section = False
 
         is_proposal = bool(
             allow_proposals
+            and not exited_to_grounded
             and (
                 in_proposal_section
-                or re.search(
-                    r'(?:research proposal|untested|hypothesis|đề xuất|giả thuyết|proposition)',
-                    sec,
-                    re.I,
-                )
+                or proposal_open_re.match(stripped_sec)
             )
         )
+        if re.match(_RECOMMENDATION, stripped_sec, re.I):
+            is_proposal = True
         is_derivation = bool(
             not is_proposal
             and (
@@ -430,7 +630,42 @@ def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = Fal
             [],
         )
 
-    first_missing = _discloses_missing_evidence(blocks[0].text)
+    opening = blocks[0].text
+    if (allow_proposals and all_cited and any(b.kind == 'proposal' for b in blocks)
+            and not re.search(r'đã báo cáo|đã đo|số liệu thực tế|reported results|measured results', question, re.I)):
+        opening = re.sub(
+            r'(?:không (?:báo cáo|cung cấp)|chưa có) (?:số liệu|kết quả)(?: thực nghiệm)? '
+            r'(?:cho|của) (?:đề xuất|thí nghiệm|phương án) (?:mới|này)'
+            r'|(?:does not report|provides no) (?:experimental )?results for (?:this|the) (?:new|proposed) experiment'
+            r'|results for (?:this|the) proposed experiment are not (?:available|reported)',
+            '', opening, flags=re.I)
+    # A cited null result can explain why a comparison is inconclusive.
+    # Remove only the inference clause, keeping independent omissions visible.
+    if (blocks[0].evidence_ids and meta_disposition in (None, 'answered') and not meta_missing
+            and re.search(r'\b(?:vì sao|tại sao|giải thích|why|explain)\b', question, re.I)):
+        opening = re.sub(
+            r'((?:khoảng tin cậy|KTC|confidence intervals?|CIs?)\b[^.!?\n]{0,100}?'
+            r'(?:chứa|bao gồm|includes?|contains?|cross(?:es)?)\s+(?:0|zero)\b'
+            r'[,; ]+(?:nên |so |thus )?)'
+            r'(?:không thể kết luận|cannot (?:conclude|establish))\b'
+            r'(?=[^.!?\n]{0,90}\b(?:vượt|hơn|bằng|tương đương|superiority|equivalence|better|outperforms?)\b)',
+            r'\1', opening, flags=re.I,
+        )
+    first_missing = _discloses_missing_evidence(opening)
+    # A stated research gap motivates a proposed experiment. It does not
+    # establish missing *requested results* when the task is a proposal.
+    if (allow_proposals and meta_disposition == 'answered' and not meta_missing
+            and re.match(r'(?:hãy |please )?(?:thiết kế|đề xuất|design|propose)\b', question.strip(), re.I)
+            and not re.search(r'(?:đã báo cáo|đã đo|kết quả của|số liệu|reported|measured|existing results)',
+                              question, re.I)
+            and blocks[0].evidence_ids and any(b.kind == 'proposal' for b in blocks)
+            and re.search(r'(?:chưa có|không báo cáo|no prior|no published).{0,45}'
+                          r'(?:thí nghiệm|nghiên cứu|experiment|study)', blocks[0].text, re.I)):
+        remainder = re.sub(
+            r'[^.!?\n]*(?:chưa có|không báo cáo|no prior|no published)[^.!?\n]{0,45}'
+            r'(?:thí nghiệm|nghiên cứu|experiment|study)[^.!?\n]*', '', blocks[0].text, count=1, flags=re.I,
+        )
+        first_missing = _discloses_missing_evidence(remainder)
     any_missing = first_missing or _discloses_missing_evidence(cleaned_text)
     fenced_only_re = re.compile(r'^(?:`{3,}|~{3,})[^\n]*\n[\s\S]*\n(?:`{3,}|~{3,})\s*$')
     non_heading_blocks = [
@@ -459,7 +694,8 @@ def verify_streamed_markdown(raw_text: str, view, *, allow_proposals: bool = Fal
             return RunState.PARTIAL, blocks, 'partial', msg, follow_ups, []
         return RunState.COMPLETED, blocks, 'answered', None, follow_ups, []
 
-    if first_missing or meta_disposition == 'partial':
+    context_missing = _discloses_missing_from_checked_context(cleaned_text)
+    if first_missing or context_missing or meta_disposition == 'partial':
         msg = meta_gap_note or {
             'vi': 'Một phần thông tin được hỏi không có trong các đoạn trích đã kiểm tra (đã nêu rõ phần thiếu và phần có bằng chứng).',
             'fr': 'Une partie des informations demandées est absente des passages vérifiés.',

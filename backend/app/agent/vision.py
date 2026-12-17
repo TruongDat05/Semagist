@@ -62,7 +62,7 @@ def _coerce_readable(value: object, obs_text: str) -> bool:
 
 
 def normalize_visual_extraction_payload(parsed_obj: object, expected_count: int = 1) -> dict:
-    """Coerce benign vision model schema slips (extra keys, bare dict/list, string uncertainty) without fabricating missing observations."""
+    """Coerce benign vision schema slips (extra keys, bare dict/list, string uncertainty) without fabricating missing observations."""
     raw_items: list[object]
     if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get('observations'), list):
         raw_items = list(parsed_obj['observations'])
@@ -122,13 +122,8 @@ def _is_retryable_vision_error(error: BaseException) -> bool:
     } or bool(category.startswith('provider_5') and category.removeprefix('provider_').isdigit())
 
 
-async def extract_attachments(images, question, *, owner_id, run_id, request_id, router, deadline, on_progress=None):
-    from backend.app.providers.client import VisionClient
-    settings = router.settings
-    # A featureless image cannot establish an exact visible number or text.
-    # Avoid a hallucinated OCR result for this objectively unreadable input.
+def _inspect_images(images, asks_reading: bool) -> list[bool]:
     from PIL import Image
-    asks_reading = re.search(r'number|text|read|transcrib|equation|table|chart|số|đọc|chữ|bảng|phương trình', question, re.I)
     featureless: list[bool] = []
     for image in images:
         with Image.open(io.BytesIO(base64.b64decode(image.data_url.split(',', 1)[1])), formats=['PNG', 'JPEG', 'WEBP']) as pixels:
@@ -139,6 +134,16 @@ async def extract_attachments(images, question, *, owner_id, run_id, request_id,
                 featureless.append(high - low < 4)
             else:
                 featureless.append(False)
+    return featureless
+
+
+async def extract_attachments(images, question, *, owner_id, run_id, request_id, router, deadline, on_progress=None):
+    from backend.app.providers.client import VisionClient
+    settings = router.settings
+    # A featureless image cannot establish an exact visible number or text.
+    # Avoid a hallucinated OCR result for this objectively unreadable input.
+    asks_reading = bool(re.search(r'number|text|read|transcrib|equation|table|chart|số|đọc|chữ|bảng|phương trình', question, re.I))
+    featureless = await asyncio.to_thread(_inspect_images, images, asks_reading)
     if asks_reading and featureless and all(featureless):
         return []
 
@@ -148,7 +153,7 @@ async def extract_attachments(images, question, *, owner_id, run_id, request_id,
     observations: list[VisualObservation] = []
     total = len(images)
 
-    # Send images strictly sequentially (one image per vision model call) so multi-image
+    # Send images strictly sequentially (one image per vision call) so multi-image
     # prompts never exceed per-call complexity or mix up image_index mappings.
     for idx, image in enumerate(images):
         if featureless[idx]:

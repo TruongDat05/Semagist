@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import time
+from backend.app import policy
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from backend.app.core.config import get_settings
@@ -94,11 +95,15 @@ def _lookup_cached_retrieval(
 
 
 @router.post("/retrieve", response_model=EvidenceResult)
+@policy.worker()
 async def post_retrieve(
     payload: RetrieveRequest,
     user_id: str = Depends(get_current_user),
 ) -> EvidenceResult:
     """Perform evidence retrieval for the authenticated owner and paper."""
+    policy.owned(payload.paper_id, user_id, "cache", "index", "quote")
+    if payload.mode and payload.mode != "B1":
+        policy.owned(payload.paper_id, user_id, "embed", "external")
     settings = get_settings()
     db_key = settings.db_path
     mode = payload.mode or "B1"

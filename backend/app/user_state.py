@@ -17,7 +17,7 @@ MEMORY_CONTEXT_BYTES = 4500
 AUTO_MEMORY_LIMIT = 60
 AUTO_MEMORY_CHARACTERS = 24000
 _NEGATIVE_MEMORY = re.compile(r"(?:do not|don't|never|không|đừng)\s+(?:\w+\s+){0,3}(?:remember|ghi nhớ|nhớ)|ne\s+mémorise\s+pas", re.I)
-_EXPLICIT_MEMORY = re.compile(r'(?:please remember|hãy ghi nhớ|ghi nhớ (?:rằng|thiết lập|thông tin)|^remember (?:that|this|my)|mémorise (?:que|ce|mon))', re.I)
+_EXPLICIT_MEMORY = re.compile(r'(?:please remember|hãy ghi nhớ|^(?:(?:bạn|sema)\s+)?(?:hãy )?(?:ghi nhớ|nhớ giúp|nhớ rằng|lưu vào bộ nhớ)\b|ghi nhớ (?:rằng|thiết lập|thông tin)|^remember (?:that|this|my)|mémorise (?:que|ce|mon))', re.I)
 _RESEARCH_CONTEXT = re.compile(
     r'\b(?:my|our)\b.{0,100}\b(?:research|project|pilot|goal|dataset|experiment|budget|constraint|hypothesis)\b|'
     r'\b(?:I am|we are|I want to|we want to)\b.{0,100}\b(?:research|studying|develop|extend|explore|investigat|evaluat)|'
@@ -112,12 +112,17 @@ def _matching_memory(owner, quote, topic='', changed=False):
 def save_memory(owner, text, kind='user_context', paper_id=None, run_id=None, label='User note', url=None,
                 *, pinned=True, topic='', tags=(), paper_key='', paper_title='', replaces_id='', active=True):
     text = ' '.join(text.split())
-    if not 12 <= len(text) <= 2000:
-        raise HTTPException(422, 'Research memories must contain 12–2,000 characters.')
+    minimum = 2 if pinned and not run_id else 12
+    if not minimum <= len(text) <= 2000:
+        raise HTTPException(422, f'Research memories must contain {minimum}–2,000 characters.')
     now = datetime.now(timezone.utc).isoformat()
     key = 'mem_' + hashlib.sha256(f'{owner}:{kind}:{paper_id}:{text}'.encode()).hexdigest()[:24]
     with transaction() as c:
-        existing = c.execute('SELECT 1 FROM memories WHERE memory_id=? AND owner_id=?', (key, owner)).fetchone()
+        existing = c.execute('SELECT text FROM memories WHERE memory_id=? AND owner_id=?', (key, owner)).fetchone()
+        # A user may have edited the note associated with this content hash.
+        while existing and existing['text'] != text:
+            key = 'mem_' + hashlib.sha256(key.encode()).hexdigest()[:24]
+            existing = c.execute('SELECT text FROM memories WHERE memory_id=? AND owner_id=?', (key, owner)).fetchone()
         if not existing and c.execute('SELECT COUNT(*) FROM memories WHERE owner_id=?', (owner,)).fetchone()[0] >= 500:
             expendable = c.execute('''SELECT memory_id FROM memories WHERE owner_id=? AND is_pinned=0
                 ORDER BY is_active,updated_at,memory_id LIMIT 1''', (owner,)).fetchone()
@@ -251,7 +256,10 @@ def personal_evidence(owner, question, paper_id=None):
         scores = [float(score) + (1 if m['paper_key'] == paper['arxiv_id'] + ':' + paper['version'] else 0) for m,score in zip(memories,scores)]
     selected = {i for i in sorted(range(len(memories)), key=lambda i: scores[i], reverse=True)[:3] if scores[i] > 0}
     selected.update([i for i,m in enumerate(memories) if m['kind'] == 'user_context'][:2])
-    for i in sorted(selected, key=lambda i: (scores[i], memories[i]['updated_at']), reverse=True):
+    # Keep explicit preferences available even when newer automatic notes match no query terms.
+    pinned = [i for i, m in enumerate(memories) if m['kind'] == 'user_context' and m['is_pinned']]
+    selected.update(pinned[:8])
+    for i in sorted(selected, key=lambda i: (scores[i], memories[i]['is_pinned'], memories[i]['updated_at']), reverse=True):
         memory = memories[i]
         result.append(EvidenceItem(passage_id=memory['memory_id'],parent_passage_id=memory['memory_id'],
             text=f"Memory id: {memory['memory_id']}; topic: {memory['topic']}; recorded {memory['updated_at']}. Source: {memory['source_label']}\n"

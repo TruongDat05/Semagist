@@ -72,9 +72,14 @@ def make_span(chunk, paper_id, owner_id, source_version, text=None):
     text_hash = hashlib.sha256(text.encode()).hexdigest()
     span_hash = digest([owner_id,paper_id,source_version,chunk.parent_passage_id,
         chunk.offset_start,chunk.offset_start+len(text),text_hash])[:8]
+    locator = (
+        chunk.locator.model_copy(update={'paragraph_index': chunk.paragraph_order})
+        if chunk.locator.paragraph_index is None
+        else chunk.locator
+    )
     return EvidenceSpan(span_id=f"sp_{span_hash}", paper_id=paper_id,owner_id=owner_id,
         source_version=source_version,parent_passage_id=chunk.parent_passage_id,offset_start=chunk.offset_start,
-        offset_end=chunk.offset_start+len(text),text=text,text_hash=text_hash,locator=chunk.locator,
+        offset_end=chunk.offset_start+len(text),text=text,text_hash=text_hash,locator=locator,
         fingerprint=chunk.fingerprint,section_id=chunk.section_id,section_path=chunk.section_path)
 
 
@@ -116,9 +121,10 @@ def pack_evidence(items, *, chunks, paper_id, owner_id, source_version, config, 
         for hit in focus_hits:
             has_math = ('$' in hit.text) or bool(re.search(r'[∆αβγθλσ∇∑∏∈≤≥≈≠→]|:=|\bEq\.?\s*\(?\d+|\bEquation\s*\(?\d+', hit.text))
             table_refs = set(re.findall(r'\b(?:table|algorithm|figure)\s+\d+', hit.text, re.I))
-            is_table_body = ('|' in hit.text) or bool(table_refs)
+            is_table_body = ('|' in hit.text) or bool(table_refs) or bool(re.search(r'\.T\d+', hit.parent_passage_id or ''))
             is_section_lead = bool(
                 re.match(r'^\s*\d+(?:\.\d+)+\s+\S|^\s*(?:abstract|limitations?|method|model|no additional inference)\b', hit.text, re.I)
+                or re.search(r'\.p1(?:\.1)?$', hit.parent_passage_id or '')
                 or (not hit.text.rstrip().endswith(('.', '!', '?')) and len(hit.text) > 80)
             )
             if not has_math and not is_table_body and not is_section_lead:
@@ -181,6 +187,26 @@ def pack_evidence(items, *, chunks, paper_id, owner_id, source_version, config, 
             candidates = [*candidates[:3], *related[:3], *candidates[3:]]
         elif related:
             candidates = [*candidates[:5], *related, *candidates[5:]]
+        # Retrieval groups by parent. A split table can therefore lose the
+        # header or final rows even after a second hit on the same parent.
+        # Keep the ranked hit and admit its neighboring slices (always including
+        # the header slice and subsequent rows in source order) under the
+        # existing span/byte limits, without admitting a different paper.
+        for hit in reversed(candidates[:6]):
+            if '|' not in hit.text and not re.search(r'\.T\d+', hit.parent_passage_id or ''):
+                continue
+            siblings = sorted(
+                (c for c in chunks if c.paper_id == paper_id
+                 and c.parent_passage_id == hit.parent_passage_id
+                 and c.passage_id != hit.passage_id),
+                key=lambda c: c.offset_start,
+            )
+            if siblings and (hit.text.count('|') >= 4 or any(c.text.count('|') >= 4 for c in siblings)):
+                # Prioritize the header slice (earliest offset) plus up to 5 additional slices
+                # so wide multi-row result tables (e.g., 20 model-language rows) stay intact.
+                selected_siblings = siblings[:6]
+                pos = candidates.index(hit) + 1
+                candidates[pos:pos] = selected_siblings
     def already_exposed(span):
         return any(s.parent_passage_id == span.parent_passage_id and s.offset_start <= span.offset_start and
                    s.offset_end >= span.offset_end and s.text[span.offset_start-s.offset_start:span.offset_end-s.offset_start] == span.text for s in spans)

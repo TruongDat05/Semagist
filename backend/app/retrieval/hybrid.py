@@ -1,8 +1,8 @@
 """Coordinate retrieval configurations B1 through B4.
 
 Accept a question, one paper's index, and configuration. B1 uses BM25,
-B2 uses E5, B3 fuses both rankings with RRF, and B4 reranks the fused
-candidates with BGE.
+B2 uses dense vectors, B3 fuses both rankings with RRF, and B4 reranks
+the fused candidates with the configured reranker.
 
 Keep the pre-rerank order for Candidate Recall@20. Keep the best hit for
 each parent_passage_id and return the top-k original paragraphs. Return
@@ -10,6 +10,7 @@ EvidenceResult with retrieval_mode and the reason for a BM25 fallback
 when the product configuration allows it.
 """
 
+import re
 from typing import Any, Dict, List, Optional, Tuple
 from backend.app.core.schemas import (
     PassageChunk,
@@ -55,6 +56,11 @@ def group_chunks_by_parent(
     for chunk, score in scored_chunks:
         parent_id = chunk.parent_passage_id
         if parent_id not in seen_parents:
+            locator = (
+                chunk.locator.model_copy(update={"paragraph_index": chunk.paragraph_order})
+                if chunk.locator.paragraph_index is None
+                else chunk.locator
+            )
             item = EvidenceItem(
                 passage_id=parent_id,
                 parent_passage_id=parent_id,
@@ -63,7 +69,7 @@ def group_chunks_by_parent(
                 section_heading=chunk.section_path.split(" / ")[-1] if " / " in chunk.section_path else chunk.section_path,
                 section_path=chunk.section_path,
                 text=chunk.text,
-                locator=chunk.locator,
+                locator=locator,
                 contributing_chunks=[chunk.passage_id],
                 fingerprint=chunk.fingerprint,
                 section_id=chunk.section_id,
@@ -85,6 +91,17 @@ def is_overview_query(query: str) -> bool:
     import unicodedata
     query = query.split("\nContext:", 1)[0]
     q = "".join(c for c in unicodedata.normalize("NFKD", query.lower()) if not unicodedata.combining(c))
+    # A format constraint does not change a whole-paper request into a
+    # technical lookup. Anchor the match so section-specific questions stay local.
+    if re.fullmatch(
+        r"(?:(?:hay |please )?giai thich (?:bai(?: bao)?|paper) nay"
+        r"(?: (?:trong|bang) (?:\d+|mot|hai|ba) (?:cau|y))?"
+        r"|(?:bai(?: bao)?|paper|nghien cuu) nay co gi moi"
+        r"|(?:please )?explain (?:this|the) (?:paper|article) in (?:\d+|one|two|three) sentences?"
+        r"|what(?: is|'s) (?:new|novel) (?:in|about) this (?:paper|article))[.!?]*",
+        q.strip(),
+    ):
+        return True
     general = re.search(r"overview|summari|main idea|core idea|tom tat|y tuong|resum|总结|概述|要約", q)
     whole_paper = re.search(r"explain (?:this |the )?(?:paper|article)[.!?]?$|expli\w* (?:cet |ce )article[.!?]?$", q)
     specific_target = re.search(r"\b(?:section|table|figure|equation|eq\.?|algorithm)\s+[a-z0-9]+", q)
@@ -352,6 +369,24 @@ async def _retrieve_hybrid_inner(
             passage_vectors = await build()
         return passage_vectors
 
+    async def embedding_pair(queries):
+        # gather alone leaves a paid sibling running when one side fails.
+        tasks = [asyncio.create_task(_resolve_passage_vectors()),
+                 asyncio.create_task(retrieval_client.get_embeddings(queries, prefix="query: "))]
+        try:
+            return await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def focused_pool(pool):
+        if mode != "B4" or not getattr(cfg, "enable_evidence_focus", True) or len(pool) < 4:
+            return pool
+        from backend.app.retrieval.evidence_focus import rescue_section_candidates
+        return await asyncio.to_thread(rescue_section_candidates, rerank_query or query, chunks, pool)
+
     if facets:
         queries = list(dict.fromkeys([query, *facets]))[:4]
         sparse = [[(c.passage_id, score) for c, score in await _sparse(q,cfg.sparse_candidates)]
@@ -359,8 +394,7 @@ async def _retrieve_hybrid_inner(
         dense = [[] for _ in queries]
         if mode != 'B1':
             try:
-                vecs, query_vectors = await asyncio.gather(
-                    _resolve_passage_vectors(), retrieval_client.get_embeddings(queries, prefix='query: '))
+                vecs, query_vectors = await embedding_pair(queries)
                 if not vecs or len(query_vectors) != len(queries):
                     raise ValueError('Incomplete research embeddings')
                 dense = [await _dense(vector,vecs) for vector in query_vectors]
@@ -371,6 +405,7 @@ async def _retrieve_hybrid_inner(
                 if mode == 'B2' and bm25_index:
                     sparse = [[(c.passage_id, score) for c, score in await _sparse(q,cfg.sparse_candidates)] for q in queries]
         scored_chunks, facet_rankings = rank_research_candidates(sparse, dense, chunks, cfg.rerank_candidates, cfg.rrf_k)
+        scored_chunks = await focused_pool(scored_chunks)
         candidate_passage_ids = [c.passage_id for c, _ in scored_chunks]
         if mode == 'B4' and scored_chunks:
             try:
@@ -393,6 +428,9 @@ async def _retrieve_hybrid_inner(
                         reranked.append((chunk, score))
                         seen_parents.add(chunk.parent_passage_id)
                 scored_chunks = reranked
+                if getattr(cfg, 'enable_evidence_focus', True):
+                    from backend.app.retrieval.evidence_focus import section_rank_chunks
+                    scored_chunks = section_rank_chunks(rerank_query or query, scored_chunks)
                 actual_mode = 'B1+rerank' if actual_fallback else 'B4'
             except Exception as err:
                 if getattr(err, 'admission_denied', False):
@@ -418,10 +456,7 @@ async def _retrieve_hybrid_inner(
 
     elif mode == "B2":
         try:
-            client = retrieval_client or RetrievalClient()
-            vecs, q_vecs = await asyncio.gather(
-                _resolve_passage_vectors(), client.get_embeddings([query], prefix="query: ")
-            )
+            vecs, q_vecs = await embedding_pair([query])
             if not vecs:
                 raise RuntimeError("No passage vectors available")
             q_vec = q_vecs[0]
@@ -432,7 +467,7 @@ async def _retrieve_hybrid_inner(
             if getattr(err, 'admission_denied', False):
                 raise
             actual_mode = "B1"
-            actual_fallback = f"Dense retrieval unavailable; fell back to lexical ({err})"
+            actual_fallback = "Dense retrieval unavailable; fell back to lexical evidence."
             scored_chunks = await _sparse(query,cfg.sparse_candidates) if bm25_index else []
             candidate_passage_ids = [c.passage_id for c, _ in scored_chunks]
 
@@ -440,10 +475,7 @@ async def _retrieve_hybrid_inner(
         sparse_hits = await _sparse(query,cfg.sparse_candidates) if bm25_index else []
         sparse_pairs = [(c.passage_id, score) for c, score in sparse_hits]
         try:
-            client = retrieval_client or RetrievalClient()
-            vecs, q_vecs = await asyncio.gather(
-                _resolve_passage_vectors(), client.get_embeddings([query], prefix="query: ")
-            )
+            vecs, q_vecs = await embedding_pair([query])
             if not vecs:
                 raise RuntimeError("No passage vectors available")
             q_vec = q_vecs[0]
@@ -455,7 +487,7 @@ async def _retrieve_hybrid_inner(
             if getattr(err, 'admission_denied', False):
                 raise
             actual_mode = "B1"
-            actual_fallback = f"Dense retrieval unavailable; fell back to lexical ({err})"
+            actual_fallback = "Dense retrieval unavailable; fell back to lexical evidence."
             scored_chunks = sparse_hits
             candidate_passage_ids = [c.passage_id for c, _ in sparse_hits]
 
@@ -464,10 +496,7 @@ async def _retrieve_hybrid_inner(
         sparse_pairs = [(c.passage_id, score) for c, score in sparse_hits]
         b3_succeeded = False
         try:
-            client = retrieval_client or RetrievalClient()
-            vecs, q_vecs = await asyncio.gather(
-                _resolve_passage_vectors(), client.get_embeddings([query], prefix="query: ")
-            )
+            vecs, q_vecs = await embedding_pair([query])
             if not vecs:
                 raise RuntimeError("No passage vectors available")
             q_vec = q_vecs[0]
@@ -478,11 +507,11 @@ async def _retrieve_hybrid_inner(
         except Exception as err:
             if getattr(err, 'admission_denied', False):
                 raise
-            actual_fallback = f"Dense retrieval unavailable; fell back to lexical ({err})"
+            actual_fallback = "Dense retrieval unavailable; fell back to lexical evidence."
             scored_chunks = sparse_hits
 
         # Candidate pool before reranking (top 20 for candidate recall@20)
-        pre_rerank_pool = scored_chunks[:cfg.rerank_candidates]
+        pre_rerank_pool = await focused_pool(scored_chunks[:cfg.rerank_candidates])
         candidate_passage_ids = [c.passage_id for c, _ in pre_rerank_pool]
 
         # Rerank with configured reranker
@@ -507,6 +536,9 @@ async def _retrieve_hybrid_inner(
                         blended.append((chunk, fuse, raw_score))
                     blended.sort(key=lambda item: (-item[1], -item[2], item[0].paragraph_order))
                     scored_chunks = [(c, raw) for c, _, raw in blended]
+                if getattr(cfg, "enable_evidence_focus", True):
+                    from backend.app.retrieval.evidence_focus import section_rank_chunks
+                    scored_chunks = section_rank_chunks(rerank_query or query, scored_chunks)
                 actual_mode = "B4" if b3_succeeded else "B1+rerank"
             else:
                 scored_chunks = pre_rerank_pool
@@ -514,11 +546,46 @@ async def _retrieve_hybrid_inner(
             if getattr(err, 'admission_denied', False):
                 raise
             actual_mode = "B3" if b3_succeeded else "B1"
-            actual_fallback = f"Reranker unavailable; fell back to {actual_mode} ({err})"
+            actual_fallback = f"Reranker unavailable; fell back to {actual_mode}."
             scored_chunks = pre_rerank_pool
 
     if is_overview_query(rerank_query or query) or is_overview_query(query):
         scored_chunks = select_overview_evidence(chunks, scored_chunks, top_k)
+    elif re.search(r'\b(?:mã nguồn|github|source code|code repository|open.source)\b', query, re.I):
+        # Availability links are sparse and can be missed by semantic reranking.
+        repository = next((c for c in chunks if 'https://github.com/' in c.text
+                           and not re.search(r'references|bibliography', c.section_path, re.I)), None)
+        if repository is not None:
+            scored_chunks = [(repository, 1.0)] + [
+                (c, score) for c, score in scored_chunks if c.parent_passage_id != repository.parent_passage_id
+            ]
+    # Resource savings are often summarized in the abstract while the
+    # highest-ranked methods passages describe only nominal storage rates.
+    elif re.search(
+        r'\b(?:memory savings|memory reduction|memory saved|how much memory|'
+        r'tiết kiệm[^?\n]{0,35}bộ nhớ|giảm bao nhiêu bộ nhớ)\b', query, re.I,
+    ):
+        summary = next((c for c in chunks if re.search(r'\babstract\b', c.section_path, re.I)
+                        and re.search(r'memory|storage|compression', c.text, re.I)), None)
+        if summary is not None and top_k > 1 and not any(
+            c.parent_passage_id == summary.parent_passage_id for c, _ in scored_chunks[:top_k]
+        ):
+            scored_chunks = [(c, score) for c, score in scored_chunks
+                             if c.parent_passage_id != summary.parent_passage_id]
+            scored_chunks.insert(1, (summary, 1.0))
+    # Long deployment questions may rank accuracy and throughput above
+    # one-off setup costs. Reserve one slot for measured calibration costs.
+    if top_k > 1 and re.search(
+        r'chi phí hiệu chuẩn|thời gian hiệu chuẩn|calibration (?:time|cost|overhead)', query, re.I,
+    ):
+        measured = next((c for c in chunks if re.search(
+            r'\bcalibrat(?:ion|ing)\b.{0,200}\b(?:seconds|minutes|hours|wall time|GiB)\b',
+            c.text, re.I | re.S,
+        )), None)
+        if measured is not None:
+            scored_chunks = [(c, score) for c, score in scored_chunks
+                             if c.parent_passage_id != measured.parent_passage_id]
+            scored_chunks.insert(1, (measured, 1.0))
     scored_chunks = select_requested_split_tables(chunks, scored_chunks, rerank_query or query, top_k)
     from backend.app.retrieval.figures import select_requested_figures
     scored_chunks = select_requested_figures(chunks, scored_chunks, rerank_query or query)

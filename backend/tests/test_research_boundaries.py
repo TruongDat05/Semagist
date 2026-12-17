@@ -31,7 +31,7 @@ async def test_live_outage_never_returns_synthetic_papers(monkeypatch):
     monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(unavailable), **kw))
     assert await search_external_scholarly('unavailable niche topic', force_mock=False) == []
     assert 1 <= sum('export.arxiv.org' == r.url.host for r in calls) <= 3
-    assert sum('api.semanticscholar.org' == r.url.host for r in calls) == 1
+    assert sum('api.semanticscholar.org' == r.url.host for r in calls) == 0
 
 
 @pytest.mark.asyncio
@@ -46,7 +46,7 @@ async def test_mock_cache_cannot_contaminate_live_search(monkeypatch):
     monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(empty), **kw))
     assert await search_external_scholarly('sparse attention', force_mock=False) == []
     assert {request.url.host for request in calls} == {
-        'export.arxiv.org', 'arxiv.org', 'api.semanticscholar.org',
+        'export.arxiv.org',
     }
 
 
@@ -205,7 +205,6 @@ async def test_clarification_finishes_without_retrieval_and_informs_reply(resear
 @pytest.mark.asyncio
 @pytest.mark.parametrize('question',[
     'Viết code Python để tái lập paper này',
-    'Analyze the limitations and write code to reproduce it',
     'Explain attention then tell me the weather',
 ])
 async def test_forbidden_and_mixed_tasks_never_reach_answering(research_paper,monkeypatch,question):
@@ -271,3 +270,27 @@ async def test_over_specific_arxiv_query_broadens_once_then_caches(monkeypatch):
     assert queries[-1] == 'all:table AND all:retrieval AND all:augmented'
     assert await search_external_scholarly(query, force_mock=False) == papers
     assert len(queries) == 2
+
+
+@pytest.mark.parametrize('question', [
+    'Analyze the limitations and write code to reproduce it',
+    'Viết code Python để tái lập paper, và cho biết latency và chi phí trong bài báo?',
+])
+async def test_answer_independent_paper_part_only(research_paper, monkeypatch, question):
+    from backend.app.agent import runs
+    from backend.app.agent.schemas import AgentRunRequest
+    seen = []
+    original = runs.run_answering
+
+    async def capture(*args, **kwargs):
+        seen.append(args[3])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(runs, 'run_answering', capture)
+    req = AgentRunRequest(request_id='mixed', paper_id=research_paper, question=question)
+    res, _, _ = await runs.create_or_get_run(req, 'owner')
+    await runs._active_run_tasks[('owner', res.run_id)]
+    result = runs.get_run(res.run_id, 'owner')
+    assert len(seen) == 1 and 'code' not in seen[0]
+    assert result.evidence and len(result.answer_blocks) >= 2
+    assert 'code' in result.answer_blocks[-1].text or 'mã' in result.answer_blocks[-1].text

@@ -242,7 +242,8 @@ async def test_run_admission_concurrency_race_enforces_limit_without_wasting_quo
 
 def test_partial_operations_merge_and_finance_distinctions(monkeypatch):
     from fastapi.testclient import TestClient
-    from backend.app.core.admin_bootstrap import DEFAULT_ADMIN_EMAIL, bootstrap_super_admin
+    from backend.app.core.admin_bootstrap import bootstrap_super_admin
+    from backend.tests.conftest import TEST_ADMIN_EMAIL
     from backend.app.core.config import get_settings
     from backend.app.core.db import get_connection, transaction
     from backend.app.credits import grant_credits, reserve_hold
@@ -255,7 +256,7 @@ def test_partial_operations_merge_and_finance_distinctions(monkeypatch):
     get_settings.cache_clear()
     bootstrap_super_admin()
     with transaction() as conn:
-        admin_id = conn.execute('SELECT account_id FROM accounts WHERE email=?', (DEFAULT_ADMIN_EMAIL,)).fetchone()[0]
+        admin_id = conn.execute('SELECT account_id FROM accounts WHERE email=?', (TEST_ADMIN_EMAIL,)).fetchone()[0]
         conn.execute('UPDATE account_governance SET must_change_password=0 WHERE account_id=?', (admin_id,))
         token = issue_session(conn, admin_id)
         conn.execute(

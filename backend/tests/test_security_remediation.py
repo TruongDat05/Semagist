@@ -5,7 +5,8 @@ import pytest
 from fastapi import HTTPException
 
 from backend.app import credits
-from backend.app.core.admin_bootstrap import bootstrap_super_admin, DEFAULT_ADMIN_EMAIL
+from backend.app.core.admin_bootstrap import bootstrap_super_admin
+from backend.tests.conftest import TEST_ADMIN_EMAIL
 from backend.app.core.db import get_connection, transaction
 from backend.app.core.limits import check_budget_or_raise
 from backend.app.routes.accounts import ensure_governance
@@ -15,7 +16,7 @@ from backend.tests.test_payos_payments import payment_env, _create_verified_user
 def seed_account(owner='security-admin', role='super_admin', verified=1, active=1):
     with transaction() as db:
         db.execute("INSERT INTO accounts(account_id,email,password_hash,verified,created_at,full_name,phone,personal_info,research_interests) VALUES(?,?,?,?,?,'Security test','','','Research')",
-                   (owner, DEFAULT_ADMIN_EMAIL if owner == 'security-admin' else owner+'@example.test', 'existing-hash', verified, time.time()))
+                   (owner, TEST_ADMIN_EMAIL if owner == 'security-admin' else owner+'@example.test', 'existing-hash', verified, time.time()))
         ensure_governance(db, owner, role=role, is_active=active)
     return owner
 

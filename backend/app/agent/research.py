@@ -53,6 +53,7 @@ def research_settings(settings, depth, *, deep_research: bool = False):
     limits.max_final_answer_tokens = cap
     reasoning_reserve = 0
     if deep_research:
+        resolved.models.generator = resolved.models.generator_for(deep_research=True)
         cfg.enable_reasoning = True
         # Use bounded thinking for both synthesis and source audits. Live stage
         # replays show that effort alone does not bound latency, so also cap
@@ -79,10 +80,9 @@ def research_settings(settings, depth, *, deep_research: bool = False):
         # audits and the optional repair. Leave five seconds for final delivery
         # against the interactive <200s goal, even with a slower base profile.
         limits.turn_timeout_seconds = 195.0
-        # A single synthesis can exceed 90s when the provider slows down.
-        # Allow it to finish inside the shared deadline instead of restarting
-        # the same expensive request and exhausting the remaining turn.
-        limits.model_timeout_seconds = 130.0
+        # Allow enough headroom for bounded thinking + complete synthesis on Attempt 1
+        # while staying under the 130s stage bound and 195s turn deadline.
+        limits.model_timeout_seconds = 115.0
     else:
         limits.turn_timeout_seconds = max(limits.turn_timeout_seconds, {'concise': 120, 'standard': 180, 'deep': 300}[depth])
         limits.model_timeout_seconds = max(limits.model_timeout_seconds, 150.0 if depth == 'deep' else 90)
@@ -201,44 +201,9 @@ def comparison_context_chunks(chunks, ranked, query, sections=(), top_k=3, quest
 
 
 async def read_external_comparison(paper, query, owner_id, on_event, deadline):
-    """Read the official, identity-checked arXiv HTML when available."""
-    from backend.app.catalog import CatalogPaper, fetch_document
-    from backend.app.catalog_reader import parse_reader
-    from backend.app.core.config import get_settings
-    from backend.app.retrieval.bm25 import BM25Index
-    from backend.app.retrieval.chunking import chunk_paper
-    if get_settings().mock_providers:
-        return []
-    selected = []
-    try:
-        with operation(on_event, 'comparing_papers', 'Reading full text of ' + paper.title + '…',
-                       operation_id='external-' + paper.paper_id,
-                       completed=lambda: f'Extracted {len(selected)} full-text passages from {paper.title}.'):
-            async with asyncio.timeout(max(.001, min(15, deadline - time.monotonic() - 5))):
-                arxiv_id = paper.paper_id.removeprefix('arxiv:')
-                html_url = 'https://arxiv.org/html/' + arxiv_id
-                doc = await fetch_document(html_url, ttl=86400)
-                metadata = CatalogPaper(id=arxiv_id, title=paper.title, authors=paper.authors, abstract=paper.abstract,
-                    published=str(paper.year or ''), categories=[], primary_category='', html_url=html_url, abstract_url=paper.url)
-                document = parse_reader(metadata, doc.body, doc.fetched_at, doc.state)
-            chunks = chunk_paper(document.ingest.paragraphs, paper_id=paper.paper_id)
-            ranked = [chunk for chunk, _ in BM25Index(chunks, include_source_labels=True).search(query, top_k=8)]
-            selected = comparison_context_chunks(chunks, ranked, query, top_k=3, question=query, include_abstract=False)
-        spans = []
-        for chunk in selected:
-            span = make_span(chunk, paper.paper_id, owner_id, document.paper.id)
-            fragment = span.locator.element_id
-            source_url = document.paper.html_url + ('#' + fragment.removeprefix('pl-') if fragment else '')
-            cmp_parent = 'cmp_' + digest(paper.paper_id)[:12] + '_' + span.parent_passage_id
-            cmp_hash = digest([owner_id, paper.paper_id, cmp_parent, span.text_hash])[:8]
-            spans.append(span.model_copy(update={
-                'span_id': f'sp_{cmp_hash}',
-                'parent_passage_id': cmp_parent,
-                'source_type': 'comparison', 'source_title': paper.title, 'source_url': source_url,
-                'section_path': 'External full text: ' + paper.title + ' / ' + span.section_path}))
-        return spans
-    except Exception:
-        return []  # The verified abstract remains available for this source.
+    """Read official arXiv HTML first, falling back to disk-cached arXiv PDF pages."""
+    from backend.app.retrieval.external_fulltext import read_external_fulltext
+    return await read_external_fulltext(paper, query, owner_id, on_event, deadline)
 
 
 def requests_numerical_example(question):
@@ -319,6 +284,19 @@ def illustrative_attention_span(question, view, owner_id, paper_id):
         section_path='Illustrative derived calculation',source_type='calculation',source_title='Verified illustrative attention calculation')
 
 
+def _method_targets(planned, question):
+    # Fill omissions only from explicit lists of acronym-like names.
+    names = re.findall(r'\b[A-Z][a-zA-Z0-9-]{2,18}\b', question)
+    names = [n for n in names if sum(c.isupper() for c in n) >= 2
+             and n not in {'LLM', 'LLMs', 'NLP', 'PDF', 'GPU', 'API', 'STEM', 'DOI', 'URL'}]
+    targets = list(planned)
+    if len(names) >= 2 and re.search(r'[,/]|\b(?:and|versus|vs|và)\b', question, re.I):
+        for name in names:
+            if not any(name.casefold() in t.casefold().split() for t in targets):
+                targets.append(name)
+    return targets[:6]
+
+
 async def supplemental_sources(req, plan, owner_id, run_id, deadline, on_event, *, workflow=None):
     """Only server-fetched bibliographic records and owner-authorized papers enter."""
     from backend.app.cache.paper_store import get_paper_status, get_paper_chunks
@@ -326,7 +304,9 @@ async def supplemental_sources(req, plan, owner_id, run_id, deadline, on_event, 
     from backend.app.retrieval.hybrid import retrieve_hybrid
     from backend.app.core.config import get_settings
     from backend.app.core.db import get_connection
-    search = req.external_search != 'off' and (should_search(req, plan) or bool(workflow and workflow.needs_external))
+    use_owned_library = getattr(plan, 'source_scope', 'current_and_supplied') == 'owned_library'
+    search = (not use_owned_library and req.external_search != 'off'
+              and (should_search(req, plan) or bool(workflow and workflow.needs_external)))
     supplied = [get_paper_status(paper_id, owner_id) for paper_id in [req.paper_id, *req.comparison_paper_ids]]
     def identity(paper_id):
         return re.sub(r'v\d+$', '', paper_id.removeprefix('arxiv:'))
@@ -334,7 +314,7 @@ async def supplemental_sources(req, plan, owner_id, run_id, deadline, on_event, 
     async def literature():
         related = []
         resolved_targets = []
-        targets = plan.external_targets if workflow else []
+        targets = _method_targets(plan.external_targets, req.question) if workflow else []
         query = plan.query or plan.paper_query or req.question
         queries = list(dict.fromkeys(q.strip() for q in [query, *plan.external_queries] if q.strip()))[:3]
         topic_context = f'{query} {plan.resolved_question or req.question}'
@@ -426,14 +406,26 @@ async def supplemental_sources(req, plan, owner_id, run_id, deadline, on_event, 
             except Exception as error:
                 if getattr(error, 'admission_denied', False):
                     raise
-        papers = related[:6 if req.deep_research else 4 if workflow else 3]
+        papers = related[:6 if req.deep_research else max(4, len(resolved_targets)) if workflow else 3]
         if not papers:
             return [], ['External academic search returned no usable sources or was unavailable.']
         spans = [external_span(paper, owner_id) for paper in papers]
         full_text_titles = []
-        if workflow and ({'compare', 'literature_review', 'ideas', 'experiments'} & set(workflow.skills)):
-            html_candidates = [p for p in (resolved_targets or papers) if p.paper_id.startswith('arxiv:')][:3]
-            requests = [read_external_comparison(paper, plan.paper_query or req.question, owner_id, on_event, deadline)
+        from backend.app.retrieval.external_fulltext import needs_early_fulltext
+        ret_cfg = get_settings().retrieval
+        workflow_trigger = bool(workflow and ({'compare', 'literature_review', 'ideas', 'experiments'} & set(workflow.skills)))
+        detail_trigger = bool(
+            ret_cfg.enable_discovery_early_fulltext
+            and needs_early_fulltext(f'{req.question} {plan.resolved_question or ""}')
+        )
+        if workflow_trigger or detail_trigger:
+            max_fulltext = (
+                3 if workflow_trigger and not ret_cfg.enable_discovery_early_fulltext
+                else ret_cfg.discovery_fulltext_max_papers
+            )
+            fulltext_pool = resolved_targets or papers
+            html_candidates = [p for p in fulltext_pool if p.paper_id.startswith('arxiv:')][:max_fulltext]
+            requests = [read_external_comparison(paper, plan.resolved_question or plan.paper_query or req.question, owner_id, on_event, deadline)
                         for paper in html_candidates]
             for paper, group in zip(html_candidates, await asyncio.gather(*requests)):
                 if group:
@@ -450,6 +442,9 @@ async def supplemental_sources(req, plan, owner_id, run_id, deadline, on_event, 
         status = get_paper_status(paper_id, owner_id)
         if not status or not status.lexical_ready:
             raise ValueError('Comparison paper is unavailable or unauthorized')
+        from backend.app import policy
+        policy.require(status.arxiv_id + status.version, "index", "ai", "external", "embed", "quote")
+        policy.track(status.arxiv_id + status.version, "cache", "index", "ai", "external", "embed", "quote")
         chunks = get_paper_chunks(paper_id, owner_id)
         cfg = get_settings().retrieval
         top_k = top_k_override if top_k_override is not None else (6 if req.deep_research else 4 if workflow else 3)
@@ -521,7 +516,6 @@ async def supplemental_sources(req, plan, owner_id, run_id, deadline, on_event, 
         return lib_spans, [notice]
 
     comparisons = [paper_id for paper_id in dict.fromkeys(req.comparison_paper_ids) if paper_id != req.paper_id]
-    use_owned_library = getattr(plan, 'source_scope', 'current_and_supplied') == 'owned_library'
     async with asyncio.TaskGroup() as group:
         literature_task = group.create_task(literature()) if search else None
         library_task = group.create_task(owned_library([req.paper_id, *comparisons])) if use_owned_library else None

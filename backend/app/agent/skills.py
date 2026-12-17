@@ -243,7 +243,7 @@ _FALLBACK_PATTERNS: tuple[tuple[ResearchSkillId, str], ...] = (
     ('experiments', r'\b(?:design|propose|plan)\b.{0,55}\b(?:controlled\s+)?(?:experiments?|ablation|protocol|evaluation)\b|thiết kế.{0,30}thí nghiệm|concevoir.{0,30}expérience'),
     ('ideas', r'\b(?:ideas?|hypotheses|research directions?)\b|\bpropose\b|ý tưởng|đề xuất|hướng (?:nghiên cứu|mới)|idées?|hypothèses'),
 )
-_CONCISE = r'\b(?:briefly|concise|one sentence|in brief|short answer|tldr)\b|ngắn gọn|(?:giải thích|trả lời|nói|viết|tóm tắt)\s+(?:thật\s+)?ngắn\b|ngắn thôi|ngắn lại|brièvement|en bref'
+_CONCISE = r'\b(?:briefly|concise|one sentence|single sentence|1\s+(?:sentence|line)|in brief|short answer|tldr)\b|ngắn gọn|gói\s+gọn|(?:một|1)\s+(?:câu|dòng)(?!\w)|(?:giải thích|trả lời|nói|viết|tóm tắt)\s+(?:thật\s+)?ngắn\b|ngắn thôi|ngắn lại|brièvement|en bref'
 _DEEP = r'\b(?:step.by.step|in depth|in detail|thoroughly|full derivation|comprehensive)\b|chi tiết|từng bước|en détail|étape par étape'
 
 
