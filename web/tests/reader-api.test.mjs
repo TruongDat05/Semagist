@@ -222,3 +222,76 @@ test('clearCachedConversationState removes matching drafts, clears URL chat para
     globalThis.CustomEvent = prevCustomEvent;
   }
 });
+
+test('excerpt jumps require the same parser, document and unique paragraph fingerprint', async () => {
+  const {createHash} = await import('node:crypto');
+  const hash = text => createHash('sha256').update(text).digest('hex');
+  const content_html = '<p id="pl-S1.p1">−3.2 μm</p>';
+  const paragraph = {id: 'pl-S1.p1', fingerprint: hash('−3.2 μm')};
+  const ingest = {parser_version: 'html-1', paragraphs: [paragraph]};
+  const doc = {content_html, ingest};
+  const passage = {
+    anchor: paragraph.id, span_hash: paragraph.fingerprint,
+    artifact_hash: hash(content_html), parser: ingest.parser_version,
+  };
+  assert.equal(await api.matchesPassage(doc, passage), true);
+  for (const change of [
+    {parser: 'html-2'}, {anchor: 'pl-S1.p2'}, {span_hash: hash('3.2 μm')},
+    {artifact_hash: hash(content_html + ' ')},
+  ]) {
+    assert.equal(await api.matchesPassage(doc, {...passage, ...change}), false);
+  }
+  ingest.paragraphs.push(paragraph);
+  assert.equal(await api.matchesPassage(doc, passage), false);
+});
+
+test('a busy reader retries the same run without ingesting again', async () => {
+  await signIn();
+  const bodies = [];
+  mock.method(globalThis, 'fetch', async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    if (bodies.length === 1) return Response.json({paper_id:'p'});
+    if (bodies.length === 2) return Response.json({detail:'Research is busy. Wait for an active question to finish.'},
+      {status:429, headers:{'Retry-After':'1'}});
+    return Response.json({run_id:'r'});
+  });
+  const run = await api.startResearch({ingest:{}}, 'Question', null, new AbortController().signal);
+  assert.equal(run.run_id, 'r');
+  assert.deepEqual(bodies[1], bodies[2]);
+});
+
+test('startResearch caches paper_id across turns and retries ingest once on 404 paper not found', async () => {
+  await signIn();
+  const calls = [];
+  let failOnce = false;
+  mock.method(globalThis, 'fetch', async (url, init) => {
+    const path = String(url);
+    calls.push(`${init?.method || 'GET'} ${path}`);
+    if (path.endsWith('/api/v1/papers/ingest')) {
+      return Response.json({ paper_id: 'paper-cached-1' });
+    }
+    if (path.endsWith('/api/v1/agent/runs')) {
+      if (failOnce) {
+        failOnce = false;
+        return new Response(JSON.stringify({ detail: 'Paper not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return Response.json({ run_id: 'run-cached', status: 'queued' });
+    }
+    return new Response('{}', { status: 404 });
+  });
+
+  const doc = { ingest: { title: 'Cached Paper', arxiv_id: '2410.12345', version: 'v1' } };
+  const signal = new AbortController().signal;
+  await api.startResearch(doc, 'Turn 1', null, signal);
+  assert.equal(calls.filter((c) => c.includes('/api/v1/papers/ingest')).length, 1);
+
+  await api.startResearch(doc, 'Turn 2', 'chat-1', signal);
+  assert.equal(calls.filter((c) => c.includes('/api/v1/papers/ingest')).length, 1);
+
+  failOnce = true;
+  await api.startResearch(doc, 'Turn 3', 'chat-1', signal);
+  assert.equal(calls.filter((c) => c.includes('/api/v1/papers/ingest')).length, 2);
+});

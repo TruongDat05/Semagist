@@ -910,6 +910,72 @@ function extractFigureDraft(
     if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     if (!clone.getAttribute('width')) clone.setAttribute('width', String(Math.round(figRect.width)));
     if (!clone.getAttribute('height')) clone.setAttribute('height', String(Math.round(figRect.height)));
+    const liveForeignObjects = Array.from(figureTarget.querySelectorAll('foreignObject, foreignobject'));
+    if (liveForeignObjects.length > 0 && figRect.width > 0 && figRect.height > 0) {
+      const vbAttr = (figureTarget.getAttribute('viewBox') || figureTarget.getAttribute('viewbox') || '').trim();
+      const vbParts = vbAttr.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n));
+      const [vbX, vbY, vbW, vbH] =
+        vbParts.length === 4 && vbParts[2] > 0 && vbParts[3] > 0
+          ? vbParts
+          : [0, 0, figRect.width, figRect.height];
+      if (!clone.getAttribute('viewBox') && !clone.getAttribute('viewbox')) {
+        clone.setAttribute('viewBox', `${vbX} ${vbY} ${vbW} ${vbH}`);
+      }
+      const scaleX = vbW / figRect.width;
+      const scaleY = vbH / figRect.height;
+      const svgNs = 'http://www.w3.org/2000/svg';
+      const overlay = document.createElementNS(svgNs, 'g');
+      overlay.setAttribute('class', 'pl-svg-flattened');
+
+      for (const fo of liveForeignObjects) {
+        for (const imgEl of Array.from(fo.querySelectorAll('img'))) {
+          const r = imgEl.getBoundingClientRect();
+          const src = imgEl.currentSrc || imgEl.getAttribute('src') || '';
+          if (!src || r.width < 1 || r.height < 1) continue;
+          const svgImg = document.createElementNS(svgNs, 'image');
+          svgImg.setAttribute('href', src);
+          svgImg.setAttribute('x', ((r.left - figRect.left) * scaleX + vbX).toFixed(2));
+          svgImg.setAttribute('y', ((r.top - figRect.top) * scaleY + vbY).toFixed(2));
+          svgImg.setAttribute('width', (r.width * scaleX).toFixed(2));
+          svgImg.setAttribute('height', (r.height * scaleY).toFixed(2));
+          svgImg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+          overlay.appendChild(svgImg);
+        }
+
+        const walker = document.createTreeWalker(fo, NodeFilter.SHOW_TEXT);
+        let textNode = walker.nextNode();
+        while (textNode) {
+          const content = (textNode.textContent || '').replace(/\s+/g, ' ').trim();
+          if (content) {
+            const range = document.createRange();
+            range.selectNodeContents(textNode);
+            const r = range.getBoundingClientRect();
+            if (r.width > 0.5 && r.height > 0.5) {
+              const parentEl = textNode.parentElement;
+              const style = parentEl ? window.getComputedStyle(parentEl) : null;
+              const fontPx = Math.max(7, Math.min(28, (parseFloat(style?.fontSize || '11') || 11) * scaleY));
+              const svgText = document.createElementNS(svgNs, 'text');
+              svgText.setAttribute('x', ((r.left - figRect.left) * scaleX + vbX).toFixed(2));
+              svgText.setAttribute('y', ((r.top - figRect.top + r.height * 0.8) * scaleY + vbY).toFixed(2));
+              svgText.setAttribute('font-size', fontPx.toFixed(1));
+              svgText.setAttribute('font-family', 'system-ui, -apple-system, sans-serif');
+              svgText.setAttribute('fill', style?.color || '#111827');
+              if (style?.fontWeight && Number(style.fontWeight) >= 600) {
+                svgText.setAttribute('font-weight', style.fontWeight);
+              }
+              svgText.textContent = content;
+              overlay.appendChild(svgText);
+            }
+          }
+          textNode = walker.nextNode();
+        }
+      }
+
+      for (const foClone of Array.from(clone.querySelectorAll('foreignObject, foreignobject'))) {
+        foClone.remove();
+      }
+      clone.appendChild(overlay);
+    }
     svgMarkup = new XMLSerializer().serializeToString(clone);
   }
   return {

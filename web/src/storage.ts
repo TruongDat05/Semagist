@@ -83,14 +83,20 @@ function isValidPaper(paper: unknown): paper is Paper {
     typeof p.published === 'string' &&
     Array.isArray(p.categories) && p.categories.every(category => typeof category === 'string') &&
     typeof p.primary_category === 'string' &&
-    typeof p.html_url === 'string' && /^https:\/\/arxiv\.org\/html\//.test(p.html_url) &&
+    (p.html_url === '' || p.html_url === 'https://arxiv.org/html/' + p.id) &&
     typeof p.abstract_url === 'string' && /^https:\/\/arxiv\.org\/abs\//.test(p.abstract_url)
   );
 }
 
 export function persistSavedLibrary(items: SavedPaper[], userId?: string): boolean {
   try {
-    localStorage.setItem(userId ? `${LIBRARY_STORAGE_KEY}:${userId}` : LIBRARY_STORAGE_KEY, JSON.stringify(items));
+    const key = userId ? `${LIBRARY_STORAGE_KEY}:${userId}` : LIBRARY_STORAGE_KEY;
+    const raw = localStorage.getItem(key);
+    if (userId && raw !== null) {
+      const original: unknown = JSON.parse(raw);
+      if (!Array.isArray(original) || original.length !== loadSavedLibrary(userId).length) return false;
+    }
+    localStorage.setItem(key, JSON.stringify(items));
     return true;
   } catch {
     return false;
@@ -283,4 +289,16 @@ export function formatDisplayDate(iso: string, locale: string = 'en'): string {
     month: 'short',
     day: 'numeric',
   }).format(date);
+}
+
+/** Read one authenticated browser bucket only. Never send bodies or guess a version. */
+export function libraryInventory(userId: string) {
+  if (!userId) throw new Error('Missing user');
+  const raw = localStorage.getItem(`${LIBRARY_STORAGE_KEY}:${userId}`);
+  const parsed: unknown = raw === null ? [] : JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('Invalid library');
+  return parsed.map((entry) => ({
+    key: typeof entry?.paper?.id === 'string' && entry.paper.id.length <= 120 ? entry.paper.id : '',
+    saved_at: typeof entry?.savedAt === 'string' && entry.savedAt.length <= 64 ? entry.savedAt : '',
+  }));
 }

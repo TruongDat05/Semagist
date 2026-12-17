@@ -1,5 +1,5 @@
-import {extractClipboardImages, MAX_IMAGE_BYTES, MAX_IMAGES, prepareImage, validateImageRequest, type PreparedImage, type ImageInput} from '../../extension/src/api/image-input';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {extractClipboardImages, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_IMAGES_BYTES, prepareImage, validateImageRequest, type PreparedImage, type ImageInput} from '../../extension/src/api/image-input';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   ArrowLeft,
@@ -18,7 +18,6 @@ import {
   PlusCircle,
   BookOpen,
   Check,
-  ChevronRight,
   Coins,
   ExternalLink,
   List,
@@ -68,15 +67,15 @@ import {
 import { LanguageSelector, useI18n } from './i18n';
 import { PaperSource, type FigureSelectionDraft } from './components/PaperSource';
 import { isTerminalRunStatus } from '../../extension/src/api/run-status';
-import type { Paper, ThemeMode } from './types';
+import type { Paper, ReaderPassage, ThemeMode } from './types';
 import { AccountMenu } from './components/AccountMenu';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { PaperAttachments } from './components/PaperAttachments';
 import { ActivityProgress } from '../../extension/src/sidepanel/ActivityProgress';
 import { useProgressiveDeepReveal } from '../../extension/src/sidepanel/useProgressiveDeepReveal';
-import { answerProvenance, evidenceFor } from '../../extension/src/api/research-evidence';
+import { answerProvenance, evidenceFor, sortCitationIdsByPaperOrder } from '../../extension/src/api/research-evidence';
 import { mergeStreamedEvidence, recordResearchStep } from '../../extension/src/api/research-progress';
-import { branchConversation, cancelResearch, conversationTurns, fetchConversation, fetchConversations, fetchReader, fetchRun, startResearch, streamResearch, submitRunFeedback } from './reader-api';
+import { branchConversation, cancelResearch, conversationTurns, fetchArxivFigureBlob, fetchConversation, fetchConversations, fetchReader, matchesPassage, fetchRun, startResearch, streamResearch, submitRunFeedback } from './reader-api';
 import type { ConversationSummary, Evidence, ReaderDocument, ResearchRun } from './reader-api';
 import { UsageDashboard } from './UsageDashboard';
 import { fetchWalletSummary, type WalletSummary } from './credits-api';
@@ -84,7 +83,9 @@ import './reader.css';
 import 'katex/dist/katex.min.css';
 
 interface Turn {
+  clientKey?: string;
   images?: ImageInput[];
+  pendingLabel?: string;
   question: string;
   result: ResearchRun;
 }
@@ -92,9 +93,87 @@ interface Turn {
 type CompanionTab = 'chat' | 'notes';
 type MobileTab = 'read' | 'chat' | 'notes';
 
+async function fetchImageBlobSafe(url: string): Promise<Blob> {
+  if (url.startsWith('data:') || url.startsWith('blob:')) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Could not read inline image.');
+    return res.blob();
+  }
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(url, window.location.href);
+  } catch {
+    parsedUrl = null;
+  }
+  if (parsedUrl && parsedUrl.origin === window.location.origin) {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('Could not load local figure image.');
+    return res.blob();
+  }
+  const host = parsedUrl?.hostname.toLowerCase() || '';
+  if (host === 'arxiv.org' || host.endsWith('.arxiv.org')) {
+    return fetchArxivFigureBlob(url);
+  }
+  try {
+    const bust = new URL(url, window.location.href);
+    bust.searchParams.set('pl_cors', '1');
+    const res = await fetch(bust.toString(), { mode: 'cors', cache: 'no-store' });
+    if (res.ok) return res.blob();
+  } catch {
+    // Fall through to same-origin authenticated arXiv figure proxy.
+  }
+  return fetchArxivFigureBlob(url);
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Could not read image bytes.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function sanitizeSvgMarkupForCanvas(svgMarkup: string): Promise<string> {
+  if (typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') {
+    return svgMarkup.replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '');
+  }
+  const doc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+  const svg = doc.documentElement;
+  if (!svg || svg.nodeName.toLowerCase() !== 'svg') return svgMarkup;
+  svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  for (const scriptEl of Array.from(svg.querySelectorAll('script'))) {
+    scriptEl.remove();
+  }
+  for (const foEl of Array.from(svg.querySelectorAll('foreignObject, foreignobject'))) {
+    foEl.remove();
+  }
+  const imageEls = Array.from(svg.querySelectorAll('image'));
+  await Promise.all(
+    imageEls.map(async (imgEl) => {
+      const rawHref = (imgEl.getAttribute('href') || imgEl.getAttribute('xlink:href') || '').trim();
+      if (!rawHref || rawHref.startsWith('data:')) return;
+      try {
+        const blob = await fetchImageBlobSafe(rawHref);
+        const dataUrl = await blobToDataUrl(blob);
+        if (dataUrl) {
+          imgEl.setAttribute('href', dataUrl);
+          imgEl.removeAttribute('xlink:href');
+          return;
+        }
+      } catch {
+        // Drop unfetchable external image inside SVG so canvas export never taints.
+      }
+      imgEl.remove();
+    }),
+  );
+  return new XMLSerializer().serializeToString(svg);
+}
+
 async function rasterizeSvgToPngDataUrl(svgMarkup: string): Promise<string> {
   if (typeof window === 'undefined' || typeof Image === 'undefined') return '';
-  const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+  const cleanSvg = await sanitizeSvgMarkupForCanvas(svgMarkup);
+  const blob = new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' });
   const blobUrl = URL.createObjectURL(blob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -178,37 +257,32 @@ function loadCorsImageElement(url: string, useCors: boolean): Promise<HTMLImageE
   });
 }
 
-async function prepareFigureForChat(fig: FigureSelectionDraft): Promise<PreparedImage> {
+async function prepareFigureForChat(fig: FigureSelectionDraft, maxBytes?: number): Promise<PreparedImage> {
   if (typeof window === 'undefined' || typeof Image === 'undefined') {
     throw new Error('Could not prepare this figure.');
   }
   const name = buildFigureAttachmentName(fig.caption);
   if (fig.imageUrl) {
-    const isInline = fig.imageUrl.startsWith('data:');
-    let sameOrigin = false;
-    if (!isInline) {
+    const blob = await fetchImageBlobSafe(fig.imageUrl);
+    const isSvg = blob.type.toLowerCase().includes('svg') || /\.svg(?:$|[?#])/i.test(fig.imageUrl);
+    if (isSvg) {
+      const cleanSvg = await sanitizeSvgMarkupForCanvas(await blob.text());
+      const svgBlobUrl = URL.createObjectURL(new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' }));
       try {
-        sameOrigin = new URL(fig.imageUrl, window.location.href).origin === window.location.origin;
-      } catch {
-        sameOrigin = false;
+        const img = await loadCorsImageElement(svgBlobUrl, false);
+        return encodeImageElementToPreparedImage(img, name);
+      } finally {
+        URL.revokeObjectURL(svgBlobUrl);
       }
     }
-    if (isInline || sameOrigin) {
-      const img = await loadCorsImageElement(fig.imageUrl, false);
-      return encodeImageElementToPreparedImage(img, name);
-    }
-    try {
-      const img = await loadCorsImageElement(fig.imageUrl, true);
-      return encodeImageElementToPreparedImage(img, name);
-    } catch {
-      const bust = new URL(fig.imageUrl, window.location.href);
-      bust.searchParams.set('pl_cors', '1');
-      const img = await loadCorsImageElement(bust.toString(), true);
-      return encodeImageElementToPreparedImage(img, name);
-    }
+    const rawType = (blob.type || '').split(';', 1)[0].trim().toLowerCase();
+    const inferredMime = rawType.startsWith('image/') ? rawType : 'image/png';
+    const file = new File([blob], name, { type: inferredMime });
+    return prepareImage(file, maxBytes ? { maxBytes } : undefined);
   }
   if (fig.svgMarkup) {
-    const blob = new Blob([fig.svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+    const cleanSvg = await sanitizeSvgMarkupForCanvas(fig.svgMarkup);
+    const blob = new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' });
     const blobUrl = URL.createObjectURL(blob);
     try {
       const img = await loadCorsImageElement(blobUrl, false);
@@ -218,6 +292,17 @@ async function prepareFigureForChat(fig: FigureSelectionDraft): Promise<Prepared
     }
   }
   throw new Error('Could not prepare this figure.');
+}
+
+function formatLicenseLabel(url: string): string {
+  const lower = url.toLowerCase();
+  if (lower.includes('/publicdomain/zero/')) return 'CC0 1.0';
+  if (lower.includes('/licenses/by-nc-nd/')) return 'CC BY-NC-ND 4.0';
+  if (lower.includes('/licenses/by-nc-sa/')) return 'CC BY-NC-SA 4.0';
+  if (lower.includes('/licenses/by-sa/')) return 'CC BY-SA 4.0';
+  if (lower.includes('/licenses/by/')) return 'CC BY 4.0';
+  if (lower.includes('assumed-1991-2003')) return 'arXiv (1991–2003)';
+  return 'arXiv License';
 }
 
 function clampPanelWidth(side: 'left' | 'right', width: number, otherWidth: number): number {
@@ -295,7 +380,6 @@ function ReaderTurnItem({
   isLiveDeep,
   paperTitle,
   busy,
-  chatExhausted,
   copiedRun,
   selectedEvidence,
   locale,
@@ -336,9 +420,10 @@ function ReaderTurnItem({
   const blocks = reveal.visibleBlocks;
   const effectiveGenerating = generating || reveal.isRevealing;
   const streamedText = turn.result.streaming_text || '';
-  const citationIds = rawBlocks.length > 0
+  const rawCitationIds = rawBlocks.length > 0
     ? [...new Set(rawBlocks.flatMap((block) => block.evidence_ids || []))].filter(id => evidenceFor(evidence, id))
     : evidence.map((item) => item.passage_id);
+  const citationIds = sortCitationIdsByPaperOrder(rawCitationIds, evidence);
   const labels = Object.fromEntries(citationIds.map((id, label) => [id, label + 1]));
   const rawLimitations = (turn.result.limitations || '')
     .replace(/\s*Search queries checked:[\s\S]*$/i, '')
@@ -357,7 +442,15 @@ function ReaderTurnItem({
         <div className="pl-user-message">
           {turn.images?.length ? (
             <div className="pl-image-previews pl-user-images">
-              {turn.images.map((image, imgIdx) => <img key={imgIdx} src={image.data_url} alt={image.name} />)}
+              {turn.images.map((image, imgIdx) => (
+                <img
+                  key={imgIdx}
+                  src={image.data_url}
+                  alt={image.name}
+                  decoding="async"
+                  referrerPolicy={image.data_url.startsWith('http') ? 'no-referrer' : undefined}
+                />
+              ))}
             </div>
           ) : null}
           {turn.question}
@@ -384,9 +477,11 @@ function ReaderTurnItem({
         running={generating}
         status={status}
         liveReveal={generating && Boolean(isLiveDeep || turn.result.deep_research)}
-        fallback={turn.result.run_id === 'pending'
+        fallback={turn.pendingLabel || (turn.result.run_id === 'pending' && status === 'queued'
+          ? 'Queued · Waiting for another question to finish…'
+          : turn.result.run_id === 'pending'
           ? (turn.images?.length ? t('reader.sendingImages') : 'Preparing the paper…')
-          : 'Starting research…'}
+          : 'Starting research…')}
       />
       {!effectiveGenerating && status === 'evidence_only' && blocks.length === 0 && (
         <p className="pl-evidence-check" aria-label="Evidence check status">
@@ -452,7 +547,7 @@ function ReaderTurnItem({
           {reveal.isRevealing && (
             <div className="pl-deep-reveal-status" role="status" aria-live="polite">
               <span className="pl-deep-reveal-dot" aria-hidden="true" />
-              <span>{reveal.isReasoningPause ? t('reader.deepContinuing') : t('reader.deepWriting')}</span>
+              <span>{t('reader.deepWriting')}</span>
             </div>
           )}
         </div>
@@ -507,20 +602,27 @@ function ReaderTurnItem({
                     : 'The assistant could not complete this answer. Try a more specific question.')}
             </p>
           )}
+          {turn.result.run_id.startsWith('local-failed-') && <button type="button" className="pl-small-button" disabled={busy} onClick={() => onAsk(turn.question, index)} aria-label={`Retry question ${index + 1}`}><RefreshCw size={14} aria-hidden="true" />{t('reader.regenerate')}</button>}
           {evidence.length > 0 && (
             <div className="pl-citations">
-              {evidence.slice(0, 6).map((item, idx) => (
-                <button
-                  key={item.passage_id}
-                  type="button"
-                  aria-pressed={selectedEvidence?.passage_id === item.passage_id}
-                  aria-label={`View retrieved source ${idx + 1}: ${item.section_heading || item.section_path}`}
-                  onClick={() => onSelectCitation(item.passage_id, evidence)}
-                >
-                  <BookOpen size={12} aria-hidden="true" />
-                  <span>Source {idx + 1}</span>
-                </button>
-              ))}
+              {sortCitationIdsByPaperOrder(evidence.map((e) => e.passage_id), evidence)
+                .slice(0, 6)
+                .map((pid, idx) => {
+                  const item = sourceFor(pid);
+                  if (!item) return null;
+                  return (
+                    <button
+                      key={item.passage_id}
+                      type="button"
+                      aria-pressed={selectedEvidence?.passage_id === item.passage_id}
+                      aria-label={`View retrieved source ${idx + 1}: ${item.section_heading || item.section_path}`}
+                      onClick={() => onSelectCitation(item.passage_id, evidence)}
+                    >
+                      <BookOpen size={12} aria-hidden="true" />
+                      <span>Source {idx + 1}</span>
+                    </button>
+                  );
+                })}
             </div>
           )}
         </div>
@@ -565,9 +667,12 @@ function ReaderTurnItem({
                         <span className="pl-reference-title">
                           {title}{section ? ` · ${section}` : ''}
                         </span>
-                        <div className="pl-reference-snippet">
-                          <MarkdownRenderer content={item.text} />
-                        </div>
+                        <details className="pl-reference-excerpt">
+                          <summary>{locale === 'vi' ? 'Xem đoạn trích' : 'View passage'}</summary>
+                          <div className="pl-reference-snippet">
+                            <MarkdownRenderer content={item.text} />
+                          </div>
+                        </details>
                       </div>
                       <div className="pl-reference-actions">
                         {canJumpLocal && (
@@ -632,26 +737,13 @@ function ReaderTurnItem({
           </div>}
         </div>
       )}
-      {isLatestTurn && !effectiveGenerating && !isClarification && !isRefused && ['completed', 'partial'].includes(status) && turn.result.follow_ups?.length ? (
-        <div className="pl-question-suggestions pl-followups">
-          {turn.result.follow_ups.slice(0, 2).map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              disabled={busy || chatExhausted}
-              onClick={() => onAsk(prompt)}
-            >
-              <span className="pl-followup-label"><MathText text={prompt} /></span>
-              <ChevronRight size={14} aria-hidden="true" />
-            </button>
-          ))}
-        </div>
-      ) : null}
+
     </div>
   );
 }
 
-export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, theme, onSelectTheme, active = true, ownerId, user, onOpenAdmin, onOpenAccount, onLogout }: {
+export function Reader({ paper, passage, onClose, onOpenLibrary, onOpenConversation, theme, onSelectTheme, active = true, ownerId, user, onOpenAdmin, onOpenAccount, onLogout }: {
+  passage?: ReaderPassage;
   paper: Paper; onClose: () => void; onHome?: () => void; onOpenLibrary?: () => void;
   onOpenConversation?: (conversationId: string) => void;
   theme?: ThemeMode; onSelectTheme?: (theme: ThemeMode) => void; active?: boolean; ownerId?: string;
@@ -662,6 +754,15 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const [fontSize, setFontSize] = useState(17);
+  const [agentZoom, setAgentZoom] = useState(() => {
+    try {
+      const stored = Number(localStorage.getItem('semagist_agent_text_zoom'));
+      return Number.isFinite(stored) && stored >= 80 && stored <= 150 ? stored : 100;
+    } catch { return 100; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('semagist_agent_text_zoom', String(agentZoom)); } catch { /* Keep the preference for this reader. */ }
+  }, [agentZoom]);
   const draftScope = (id: string | null) => `semagist_question_v1:${ownerId || 'session'}:${paper.id}:${id || 'new'}`;
   const [draft, setDraft] = useState<QuestionDraft>(() => readDraft(draftScope(new URLSearchParams(window.location.search).get('chat'))));
   const question = draft.question;
@@ -679,6 +780,9 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
   const activeRef = useRef(active);
   activeRef.current = active;
   const [activeQuestion, setActiveQuestion] = useState('');
+  const activeTypedQuestionRef = useRef('');
+  const activeTurnKeyRef = useRef('');
+  const [pendingLabel, setPendingLabel] = useState('');
   const [activeImages, setActiveImages] = useState<{name: string; data_url: string}[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -691,6 +795,17 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
   const [images, setImages] = useState<PreparedImage[]>([]);
   const imagesRef = useRef<PreparedImage[]>(images);
   imagesRef.current = images;
+  const [localPreviews, setLocalPreviews] = useState<ImageInput[]>([]);
+  const localPreviewsRef = useRef<ImageInput[]>([]);
+  const previewUrls = useRef(new Set<string>());
+  useEffect(() => {
+    const retained = new Set([...localPreviews, ...activeImages].map(image => image.data_url));
+    for (const url of previewUrls.current) {
+      if (!retained.has(url)) { URL.revokeObjectURL(url); previewUrls.current.delete(url); }
+    }
+  }, [localPreviews, activeImages]);
+  useEffect(() => () => { for (const url of previewUrls.current) URL.revokeObjectURL(url); }, []);
+  const preparationError = useRef<Error | null>(null);
   const [preparingImages, setPreparingImages] = useState(false);
   const [dragOverComposer, setDragOverComposer] = useState(false);
   const imageFileInput = useRef<HTMLInputElement>(null);
@@ -703,12 +818,23 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
     const preparationEpoch = imagePreparationEpoch.current;
     attachingImages.current = true;
     setPreparingImages(true);
+    preparationError.current = null;
     setAssistantError('');
     const task = (async () => {
       try {
         const base = imagesRef.current;
         if (base.length + imageFiles.length > MAX_IMAGES) throw new Error(t('reader.maxImagesErr'));
-        const next = [...base, ...await Promise.all(imageFiles.map(prepareImage))];
+        const previews = imageFiles.map(file => {
+          const data_url = URL.createObjectURL(file); previewUrls.current.add(data_url);
+          return {name: file.name, data_url};
+        });
+        localPreviewsRef.current = previews; setLocalPreviews(previews);
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+        if (preparationEpoch !== imagePreparationEpoch.current) return imagesRef.current;
+        const usedBytes = base.reduce((sum, img) => sum + img.size, 0);
+        const remainingBudget = Math.max(64 * 1024, MAX_IMAGES_BYTES - usedBytes);
+        const perImageBudget = Math.min(MAX_IMAGE_BYTES, Math.floor(remainingBudget / imageFiles.length));
+        const next = [...base, ...await Promise.all(imageFiles.map(file => prepareImage(file, { maxBytes: perImageBudget })))];
         validateImageRequest({ images: next.map(image => ({ name: image.name, data_url: image.dataUrl })) });
         if (preparationEpoch === imagePreparationEpoch.current) {
           imagesRef.current = next;
@@ -717,15 +843,22 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
         }
         return imagesRef.current;
       } catch (cause) {
-        setAssistantError(cause instanceof Error ? cause.message : t('reader.prepareImageErr'));
+        if (preparationEpoch !== imagePreparationEpoch.current) return imagesRef.current;
+        preparationError.current = cause instanceof Error ? cause : new Error(t('reader.prepareImageErr'));
+        setAssistantError(preparationError.current.message);
         return imagesRef.current;
       } finally {
-        attachingImages.current = false;
-        setPreparingImages(false);
-        imagePrepPromiseRef.current = null;
+        if (preparationEpoch === imagePreparationEpoch.current) {
+          localPreviewsRef.current = []; setLocalPreviews([]);
+          attachingImages.current = false;
+          setPreparingImages(false);
+        }
       }
     })();
     imagePrepPromiseRef.current = task;
+    void task.finally(() => {
+      if (imagePrepPromiseRef.current === task) imagePrepPromiseRef.current = null;
+    });
     return task;
   };
 
@@ -734,12 +867,22 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
     const preparationEpoch = imagePreparationEpoch.current;
     attachingImages.current = true;
     setPreparingImages(true);
+    preparationError.current = null;
     setAssistantError('');
     const task = (async () => {
       try {
         const base = imagesRef.current;
         if (base.length + 1 > MAX_IMAGES) throw new Error(t('reader.maxImagesErr'));
-        const prepared = await prepareFigureForChat(fig);
+        if (fig.imageUrl) {
+          const preview = [{ name: buildFigureAttachmentName(fig.caption), data_url: fig.imageUrl }];
+          localPreviewsRef.current = preview;
+          setLocalPreviews(preview);
+          await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+          if (preparationEpoch !== imagePreparationEpoch.current) return imagesRef.current;
+        }
+        const usedBytes = base.reduce((sum, img) => sum + img.size, 0);
+        const perImageBudget = Math.min(MAX_IMAGE_BYTES, Math.max(64 * 1024, MAX_IMAGES_BYTES - usedBytes));
+        const prepared = await prepareFigureForChat(fig, perImageBudget);
         const next = [...base, prepared];
         validateImageRequest({ images: next.map((image) => ({ name: image.name, data_url: image.dataUrl })) });
         if (preparationEpoch === imagePreparationEpoch.current) {
@@ -749,15 +892,22 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
         }
         return imagesRef.current;
       } catch (cause) {
-        setAssistantError(cause instanceof Error ? cause.message : t('reader.prepareImageErr'));
+        if (preparationEpoch !== imagePreparationEpoch.current) return imagesRef.current;
+        preparationError.current = cause instanceof Error ? cause : new Error(t('reader.prepareImageErr'));
+        setAssistantError(preparationError.current.message);
         return imagesRef.current;
       } finally {
-        attachingImages.current = false;
-        setPreparingImages(false);
-        imagePrepPromiseRef.current = null;
+        if (preparationEpoch === imagePreparationEpoch.current) {
+          localPreviewsRef.current = []; setLocalPreviews([]);
+          attachingImages.current = false;
+          setPreparingImages(false);
+        }
       }
     })();
     imagePrepPromiseRef.current = task;
+    void task.finally(() => {
+      if (imagePrepPromiseRef.current === task) imagePrepPromiseRef.current = null;
+    });
     return task;
   }, [t]);
   const [deepResearchTooltipOpen, setDeepResearchTooltipOpen] = useState(false);
@@ -900,6 +1050,26 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
   const source = useRef<HTMLDivElement>(null);
   const chat = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composing = useRef(false);
+
+  const syncComposerHeight = useCallback(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxHeight = Math.min(340, Math.max(200, Math.round(window.innerHeight * 0.4)));
+    const nextHeight = Math.max(44, Math.min(el.scrollHeight, maxHeight));
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, []);
+
+  useLayoutEffect(() => {
+    syncComposerHeight();
+  }, [question, active, companionTab, syncComposerHeight]);
+
+  useEffect(() => {
+    window.addEventListener('resize', syncComposerHeight);
+    return () => window.removeEventListener('resize', syncComposerHeight);
+  }, [syncComposerHeight]);
   const activeRequest = useRef<AbortController | null>(null);
   const activeRunId = useRef<string | null>(null);
   const requestEpoch = useRef(0);
@@ -990,14 +1160,19 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
     setHighlighted(null);
     sourceTextRef.current = '';
     fetchReader(paper.id, controller.signal)
-      .then(setDocument)
+      .then(async (doc) => {
+        if (passage && (doc.paper.id !== paper.id || !(await matchesPassage(doc, passage)))) {
+          throw new Error(t('reader.passageChanged'));
+        }
+        if (!controller.signal.aborted) setDocument(doc);
+      })
       .catch((cause) => {
         if (!controller.signal.aborted) {
           setError(cause instanceof Error ? cause.message : 'Could not load this HTML edition.');
         }
       });
     return () => controller.abort();
-  }, [paper.id, reload]);
+  }, [paper.id, passage, reload]);
 
   // Load per-paper annotations & reading state with session cancellation
   useEffect(() => {
@@ -1060,9 +1235,28 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
     };
   }, [paper.id, flushReadingState]);
 
-  // Restore saved reading position once the paper HTML has rendered into shadowRoot
+  // An explicit excerpt jump takes precedence over automatic resume.
   useEffect(() => {
-    if (!document) return;
+    if (!document || !passage) return;
+    const frame = window.requestAnimationFrame(() => {
+      const root = source.current?.shadowRoot;
+      const targets = root?.querySelectorAll<HTMLElement>('#' + CSS.escape(passage.anchor));
+      if (targets?.length !== 1) {
+        setError(t('reader.passageChanged'));
+        return;
+      }
+      const target = targets[0];
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'center', behavior: 'instant' });
+      setHighlighted(passage.anchor);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [document, passage]);
+
+  // Restore saved reading position once both the source and reading state are ready.
+  useEffect(() => {
+    if (!document || passage || annotationsLoading) return;
     const pending = pendingRestoreRef.current;
     if (!pending || pending.paperKey !== paper.id || restoredForPaperRef.current === paper.id) {
       return;
@@ -1094,7 +1288,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
       window.cancelAnimationFrame(outerFrame);
       if (innerFrame) window.cancelAnimationFrame(innerFrame);
     };
-  }, [document, paper.id]);
+  }, [document, paper.id, passage, annotationsLoading]);
 
   // Flush reading state on pagehide / hidden tab and unmount
   useEffect(() => {
@@ -1298,9 +1492,10 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
   const passageAnchorUrl = (item: Evidence): string | null => {
     if (item.source_url && /^https?:\/\//.test(item.source_url)) return item.source_url;
     if (item.locator?.xpath && /^https?:\/\//.test(item.locator.xpath)) return item.locator.xpath;
-    if (item.source_type !== 'external' && item.source_type !== 'comparison' && item.source_type !== 'calculation' && paper.html_url && item.locator?.element_id) {
+    const activeHtmlUrl = document?.paper.html_url || paper.html_url;
+    if (item.source_type !== 'external' && item.source_type !== 'comparison' && item.source_type !== 'calculation' && activeHtmlUrl && item.locator?.element_id) {
       const frag = item.locator.element_id.replace(/^pl-/, '');
-      return `${paper.html_url.split('#')[0]}#${encodeURIComponent(frag)}`;
+      return `${activeHtmlUrl.split('#')[0]}#${encodeURIComponent(frag)}`;
     }
     return null;
   };
@@ -1898,6 +2093,21 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
     let steps = initial.step_progress || [];
     const accept = () => !controller.signal.aborted && epoch === requestEpoch.current;
     if (!isTerminalRunStatus(result.status)) {
+      let pendingStreamText: string | null = null;
+      let streamRafId: number | null = null;
+      const flushStreamText = () => {
+        if (streamRafId !== null) {
+          window.cancelAnimationFrame(streamRafId);
+          streamRafId = null;
+        }
+        if (pendingStreamText !== null && accept()) {
+          const nextText = pendingStreamText;
+          pendingStreamText = null;
+          setRun(previous => previous ? {...previous, streaming_text: nextText} : previous);
+        } else {
+          pendingStreamText = null;
+        }
+      };
       try {
         result = await streamResearch(result.run_id, controller.signal, step => {
           if (!accept()) return;
@@ -1906,6 +2116,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
           setRun(previous => previous ? {...previous, step_progress: stepProgress} : previous);
         }, (index, block, evidence) => {
           if (!accept()) return;
+          flushStreamText();
           setRun(previous => {
             if (!previous) return previous;
             const blocks = [...(previous.answer_blocks || [])];
@@ -1914,13 +2125,27 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
           });
         }, (_delta, text) => {
           if (!accept()) return;
-          setRun(previous => previous ? {...previous, streaming_text: text} : previous);
+          pendingStreamText = text;
+          if (streamRafId === null) {
+            streamRafId = window.requestAnimationFrame(() => {
+              streamRafId = null;
+              if (pendingStreamText !== null && accept()) {
+                const nextText = pendingStreamText;
+                pendingStreamText = null;
+                setRun(previous => previous ? {...previous, streaming_text: nextText} : previous);
+              }
+            });
+          }
         }, (evidence) => {
           if (!accept()) return;
           setRun(previous => previous ? {...previous, evidence: mergeStreamedEvidence(previous.evidence || [], evidence)} : previous);
         });
+        flushStreamText();
         if (accept()) setRun(result);
-      } catch { controller.signal.throwIfAborted(); }
+      } catch {
+        flushStreamText();
+        controller.signal.throwIfAborted();
+      }
     }
     while (!isTerminalRunStatus(result.status)) {
       await new Promise<void>((resolve, reject) => {
@@ -1962,13 +2187,16 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
       chatNearBottom.current = true;
       if (detail.active_run_id) {
         const pending = restored.find(turn => turn.result.run_id === detail.active_run_id);
-        setBusy(true); setActiveQuestion(pending?.question || 'Research in progress'); setActiveImages(pending?.images || []);
+        activeTurnKeyRef.current = detail.active_run_id;
+        busyRef.current = true;
+        setHistoryLoading(false); setBusy(true); setActiveQuestion(pending?.question || 'Research in progress'); setActiveImages(pending?.images || []);
         activeRequest.current = controller; activeRunId.current = detail.active_run_id;
         const initial = await fetchRun(detail.active_run_id, controller.signal);
         setRun(initial);
         const result = await watchResearch(initial, controller, epoch);
         if (controller.signal.aborted || epoch !== requestEpoch.current) return;
-        setTurns(previous => [...previous, {question: pending?.question || 'Research in progress', result, images: pending?.images}]);
+        setTurns(previous => [...previous, {clientKey: activeTurnKeyRef.current || result.run_id, question: pending?.question || 'Research in progress', result, images: pending?.images}]);
+        busyRef.current = false;
         setRun(result); setActiveQuestion(''); setActiveImages([]); setBusy(false); activeRunId.current = null;
       }
       openCompanionTab('chat');
@@ -1979,6 +2207,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
           if (new URLSearchParams(window.location.search).get('chat') === id) syncChatUrl(null);
         }
         setHistoryError(cause instanceof Error ? cause.message : 'Could not restore this conversation.');
+        busyRef.current = false;
         setBusy(false); setActiveQuestion(''); setActiveImages([]); activeRunId.current = null;
       }
     } finally { if (!controller.signal.aborted) setHistoryLoading(false); }
@@ -2072,7 +2301,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
   };
 
   const handleRunVote = async (runId: string, vote: 'like' | 'dislike') => {
-    if (!runId || runId === 'pending') return;
+    if (!runId || runId === 'pending' || runId.startsWith('local-failed-')) return;
     const current = turns.find((item) => item.result.run_id === runId)?.result.user_feedback ?? null;
     const nextVote: 'like' | 'dislike' | null = current === vote ? null : vote;
     setAssistantError('');
@@ -2104,53 +2333,84 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
     }
   };
 
-  const ask = async (value: string, branchIndex: number | null = editingIndex) => {
-    if (!document || busyRef.current || (chatExhausted && branchIndex === null)) return;
-    if (imagePrepPromiseRef.current) {
-      await imagePrepPromiseRef.current;
-    }
-    const previousPreparedImages = imagesRef.current;
-    const sentImages = previousPreparedImages.map(image=>({name:image.name,data_url:image.dataUrl}));
-    const requestImages = sentImages.length ? sentImages : branchIndex !== null && editingIndex !== branchIndex ? turns[branchIndex]?.images || [] : [];
-    const fallbackPrompt = requestImages.length > 0 ? t('reader.defaultImagePrompt') : '';
-    const clean = value.trim() || fallbackPrompt;
-    if (!clean) return;
+  const ask = async (value: string, branchIndex: number | null = editingIndex, regenerate = false) => {
+    if (!document || historyLoading || busyRef.current || composing.current || (chatExhausted && branchIndex === null)) return;
+    if (!value.trim() && !imagesRef.current.length && !imagePrepPromiseRef.current && branchIndex === null) return;
+    const original = regenerate && branchIndex !== null ? turns[branchIndex] : null;
+    const retryTurn = original?.result.run_id.startsWith('local-failed-') ? original : null;
+    // Lock synchronously before image work or any network request.
+    busyRef.current = true;
+    const turnKey = crypto.randomUUID();
+    activeTurnKeyRef.current = turnKey;
+    activeTypedQuestionRef.current = value.trim();
+    const preparation = original ? null : imagePrepPromiseRef.current;
     const epoch = ++requestEpoch.current;
     const controller = new AbortController();
     historyRequest.current?.abort(); activeRequest.current?.abort(); activeRequest.current = controller;
-    busyRef.current = true;
-    imagePreparationEpoch.current += 1;
-    imagesRef.current = [];
-    setImages([]);
+    let previousPreparedImages = imagesRef.current;
+    let requestImages: ImageInput[] = original ? original.images || [] : [...previousPreparedImages.map(image => ({name: image.name, data_url: image.dataUrl})), ...localPreviewsRef.current];
+    let clean = value.trim() || t('reader.defaultImagePrompt');
     setBusy(true); setAssistantError(''); setRun(null); setActiveQuestion(clean); setActiveImages(requestImages);
-    setQuestion(''); setEditingIndex(null); chatNearBottom.current = true;
+    setPendingLabel(preparation ? 'Preparing images…' : 'Preparing the paper…');
+    if (!original) setQuestion('');
+    setEditingIndex(null); chatNearBottom.current = true;
     openCompanionTab('chat');
-    let branched = false;
     try {
+      if (preparation) await preparation;
+      if (controller.signal.aborted || epoch !== requestEpoch.current) return;
+      if (preparation && preparationError.current) throw preparationError.current;
+      previousPreparedImages = imagesRef.current;
+      const sentImages = previousPreparedImages.map(image => ({name: image.name, data_url: image.dataUrl}));
+      requestImages = original ? original.images || [] : sentImages;
+      clean = value.trim() || (requestImages.length ? t('reader.defaultImagePrompt') : '');
+      if (!clean) throw new Error('Add a question or image.');
+      setActiveQuestion(clean); setActiveImages(requestImages);
+      setPendingLabel('Preparing the paper…');
+      if (!original) { imagePreparationEpoch.current += 1; imagesRef.current = []; setImages([]); }
+      if (retryTurn) setTurns(previous => previous.filter(turn => turn !== retryTurn));
       let targetChatId = chatId;
-      if (branchIndex !== null && chatId && turns[branchIndex]) {
+      if (!retryTurn && branchIndex !== null && chatId && turns[branchIndex]) {
         const branch = await branchConversation(chatId, turns[branchIndex].result.run_id, controller.signal);
         if (controller.signal.aborted || epoch !== requestEpoch.current) return;
-        branched = true;
         targetChatId = branch.chat_id;
         setChatId(targetChatId); currentChat.current = targetChatId; syncChatUrl(targetChatId);
-        restoreDraft(targetChatId, [], true);
+        setDraft(previous => {
+          const nextScope = draftScope(targetChatId);
+          if (previous.scope !== nextScope) {
+            try { sessionStorage.removeItem(previous.scope); } catch { /* Best-effort cleanup. */ }
+          }
+          return {...previous, scope: nextScope, editRunId: null};
+        });
         const branchDetail = await fetchConversation(targetChatId, controller.signal);
         if (controller.signal.aborted || epoch !== requestEpoch.current) return;
         setTurns(conversationTurns(branchDetail));
       }
       const useDeepResearch = deepResearch;
-      const initial = await startResearch(document, clean, targetChatId, controller.signal, attachedPapers, useDeepResearch, requestImages);
+      const initial = await startResearch(document, clean, targetChatId, controller.signal, attachedPapers, useDeepResearch, requestImages, () => {
+        if (epoch === requestEpoch.current && !controller.signal.aborted) {
+          setPendingLabel('Waiting for an available research slot…');
+          setRun({run_id: 'pending', status: 'queued', answer_blocks: [], evidence: []});
+        }
+      }, () => { if (epoch === requestEpoch.current && !controller.signal.aborted) setPendingLabel(requestImages.length ? 'Sending images…' : 'Sending question…'); });
       if (controller.signal.aborted || epoch !== requestEpoch.current) return;
+      setPendingLabel('');
       if (useDeepResearch && initial.run_id) liveDeepRunIdsRef.current.add(initial.run_id);
       activeRunId.current = initial.run_id; setRun(initial);
       if (initial.chat_id) {
-        if (initial.chat_id !== targetChatId) restoreDraft(initial.chat_id, [], true);
+        if (initial.chat_id !== targetChatId) {
+          setDraft(previous => {
+            const nextScope = draftScope(initial.chat_id!);
+            if (previous.scope !== nextScope) {
+              try { sessionStorage.removeItem(previous.scope); } catch { /* Best-effort cleanup. */ }
+            }
+            return {...previous, scope: nextScope, editRunId: null};
+          });
+        }
         setChatId(initial.chat_id); currentChat.current = initial.chat_id; syncChatUrl(initial.chat_id);
       }
       const result = await watchResearch(initial, controller, epoch);
       if (controller.signal.aborted || epoch !== requestEpoch.current) return;
-      setTurns(previous => [...previous, {question: clean, result, images:requestImages}]); setRun(result); setActiveQuestion(''); setActiveImages([]);
+      setTurns(previous => [...previous, {clientKey: turnKey, question: clean, result, images:requestImages}]); setRun(result); setActiveQuestion(''); setActiveImages([]);
       void refreshHistory(controller.signal);
       refreshWallet();
       if (result.status === 'needs_clarification' && !result.chat_exhausted) {
@@ -2158,18 +2418,26 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
       }
     } catch (cause) {
       if (!controller.signal.aborted && epoch === requestEpoch.current) {
-        setAssistantError(cause instanceof Error ? cause.message : 'The research assistant is unavailable. Please retry.');
-        setQuestion(clean); setActiveQuestion(''); setActiveImages([]);
-        if (previousPreparedImages.length) setImages(previousPreparedImages);
-        if (!branched && branchIndex !== null && turns[branchIndex]) {
-          setEditingIndex(branchIndex);
-          setDraft(previous => ({...previous, editRunId: turns[branchIndex].result.run_id}));
+        const message = cause instanceof Error ? cause.message : 'The research assistant is unavailable. Please retry.';
+        if (preparation && preparationError.current) {
+          setAssistantError(message);
+          if (activeTypedQuestionRef.current) {
+            setDraft(previous => previous.question ? previous : {...previous, question: activeTypedQuestionRef.current});
+          }
+        } else {
+          // Keep failed question/images together. Retrying this turn never takes
+          // the user's newer composer text or attaches old images to it.
+          setTurns(previous => [...previous, {clientKey: turnKey, question: clean, images: requestImages, result: {
+            run_id: `local-failed-${crypto.randomUUID()}`, status: 'failed',
+            answer_blocks: [], evidence: [], error_message: message,
+          }}]);
         }
+        setActiveQuestion(''); setActiveImages([]);
         // A transport failure is not a user cancellation. Keep the durable
         // run available for restoration instead of stopping its research.
       }
     } finally {
-      if (!controller.signal.aborted && epoch === requestEpoch.current) { setBusy(false); activeRunId.current = null; }
+      if (!controller.signal.aborted && epoch === requestEpoch.current) { busyRef.current = false; setBusy(false); activeRunId.current = null; }
     }
   };
 
@@ -2177,22 +2445,37 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
     const epoch = ++requestEpoch.current;
     const id = activeRunId.current;
     const pendingQuestion = activeQuestion;
+    const typedQuestion = activeTypedQuestionRef.current;
+    const pendingTurnKey = activeTurnKeyRef.current;
     const pendingImages = activeImages;
     activeRequest.current?.abort(); activeRequest.current = null; activeRunId.current = null;
     busyRef.current = false;
+    setPendingLabel('');
     setBusy(false); setHistoryLoading(false); setRun(null); setActiveQuestion(''); setActiveImages([]);
     if (id) {
       try {
         const result = await cancelResearch(id);
         if (epoch === requestEpoch.current) {
-          setTurns(previous => [...previous, {question: pendingQuestion, result, images: pendingImages}]);
+          setTurns(previous => [...previous, {clientKey: pendingTurnKey || result.run_id, question: pendingQuestion, result, images: pendingImages}]);
           setAssistantError('Response stopped.');
         }
       } catch { if (epoch === requestEpoch.current) setAssistantError('Could not confirm cancellation. Check the connection before asking again.'); }
     } else {
-      setQuestion(pendingQuestion);
-      if (pendingImages.length) {
-        setImages(pendingImages.map(image => ({id: crypto.randomUUID(), name: image.name, type: 'image/jpeg', size: 0, dataUrl: image.data_url})));
+      if (!imagePrepPromiseRef.current) {
+        setTurns(previous => [...previous, {clientKey: pendingTurnKey || undefined, question: pendingQuestion,
+          images: pendingImages.filter(image => !image.data_url.startsWith('blob:')),
+          result: {run_id: `local-failed-${crypto.randomUUID()}`, status: 'cancelled', answer_blocks: [], evidence: []}}]);
+      } else {
+        // A cancelled decode must never attach to the next draft.
+        imagePreparationEpoch.current += 1;
+        imagePrepPromiseRef.current = null;
+        attachingImages.current = false;
+        setPreparingImages(false);
+        imagesRef.current = []; setImages([]);
+        localPreviewsRef.current = []; setLocalPreviews([]);
+        if (typedQuestion) {
+          setDraft(previous => previous.question ? previous : {...previous, question: typedQuestion});
+        }
       }
       setAssistantError('Request stopped.');
     }
@@ -2210,7 +2493,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
   };
 
   const visibleTurns = busy && activeQuestion
-    ? [...turns, {question: activeQuestion, images: activeImages, result: run || {run_id: 'pending', status: 'running' as const, answer_blocks: [], evidence: []}}]
+    ? [...turns, {clientKey: activeTurnKeyRef.current || 'pending', question: activeQuestion, images: activeImages, pendingLabel: run?.run_id && run.run_id !== 'pending' ? undefined : pendingLabel, result: run || {run_id: 'pending', status: 'running' as const, answer_blocks: [], evidence: []}}]
     : turns;
   const paperConversations = conversations.filter(item => item.arxiv_id === paper.id.replace(/v\d+$/, '') || item.canonical_url.endsWith('/' + paper.id));
   const comparisonPapers = [...new Map(conversations.filter(item => !paperConversations.includes(item)).map(item => [item.paper_id, {paper_id: item.paper_id, title: item.paper_title}])).values()];
@@ -2409,7 +2692,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
               <Plus size={15} aria-hidden="true" />
             </button>
           </div>
-          <a className="pl-original" href={paper.html_url} target="_blank" rel="noopener noreferrer">
+          <a className="pl-original" href={document?.paper.html_url || paper.html_url || paper.abstract_url} target="_blank" rel="noopener noreferrer">
             <span>{t('reader.originalArxiv')}</span>
             <ExternalLink size={15} aria-hidden="true" />
           </a>
@@ -2617,7 +2900,27 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
           }}
           style={{ fontSize, '--paper-font-size': `${fontSize}px` } as CSSProperties}
         >
-          {error ? (
+          {error === 'edition_permission_required' || error === 'html_unavailable' ? (
+            <section className="pl-edition-preview">
+              <small>arXiv · {paper.id}</small>
+              <h1>{paper.title}</h1>
+              <p>{paper.authors.join(', ')}</p>
+              <div role="status">
+                {error === 'html_unavailable' && <p>{t('reader.htmlUnavailable')}</p>}
+                <div className="pl-edition-preview-actions">
+                  <a className="btn btn-primary" href={error === 'html_unavailable' ? `https://arxiv.org/pdf/${paper.id}` : (paper.html_url || `https://arxiv.org/pdf/${paper.id}`)}
+                    target="_blank" rel="noopener noreferrer">
+                    {t(error === 'html_unavailable' ? 'reader.readPdfArxiv' : 'reader.readOnArxiv')} <ExternalLink size={15} />
+                  </a>
+                  <a className="btn btn-secondary" href={paper.abstract_url || `https://arxiv.org/abs/${paper.id}`}
+                    target="_blank" rel="noopener noreferrer">
+                    {t('reader.originalArxiv')} <ExternalLink size={14} />
+                  </a>
+                </div>
+              </div>
+              {paper.abstract && <p>{paper.abstract}</p>}
+            </section>
+          ) : error ? (
             <div className="pl-reader-state" role="alert">
               <div className="pl-state-badge is-error" aria-hidden="true">
                 <BookOpen size={26} />
@@ -2628,7 +2931,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                 <button type="button" onClick={() => setReload((value) => value + 1)}>
                   {t('reader.tryAgain')}
                 </button>
-                <a href={paper.html_url} target="_blank" rel="noopener noreferrer">
+                <a href={paper.html_url || paper.abstract_url} target="_blank" rel="noopener noreferrer">
                   {t('reader.readOnArxiv')}
                 </a>
               </div>
@@ -2657,6 +2960,17 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
             </div>
           ) : (
             <div className="pl-paper-ready">
+              {document.license_url && (
+                <aside className="pl-license">
+                  <a href={document.paper.abstract_url} target="_blank" rel="noreferrer">
+                    {document.paper.title} · {document.paper.id}
+                  </a>
+                  <div>{document.paper.authors.join(', ')}</div>
+                  <a href={document.license_url} target="_blank" rel="noreferrer">
+                    {formatLicenseLabel(document.license_url)}
+                  </a> · {t('reader.reformatted')}
+                </aside>
+              )}
               {annotationBarOpen && (
                 <ZoteroAnnotationBar
                   activeTool={annotationTool}
@@ -2675,7 +2989,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                 ref={source}
                 html={document.content_html}
                 paperKey={paper.id}
-                paperHtmlUrl={paper.html_url}
+                paperHtmlUrl={document.paper.html_url}
                 annotations={annotations}
                 activeAnnotationId={activeAnnotationId}
                 annotationTool={annotationTool}
@@ -2804,6 +3118,18 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                 }}
               />
             </div>
+          ) : error === 'edition_permission_required' || error === 'html_unavailable' || document?.ai_allowed === false ? (
+            <div id="pl-panel-chat" role="tabpanel" aria-labelledby="pl-tab-chat" className="pl-chat-panel">
+              <p className="pl-license">
+                {t(
+                  error === 'html_unavailable'
+                    ? 'reader.noHtmlAnalysis'
+                    : error === 'edition_permission_required'
+                      ? 'reader.permissionNoAnalysis'
+                      : 'reader.noAnalysis',
+                )}
+              </p>
+            </div>
           ) : (
             <div
               ref={chatPanelRef}
@@ -2824,10 +3150,12 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                 }
               }}
               onDrop={event => {
-                if (event.dataTransfer.files.length > 0) {
+                const dropped = extractClipboardImages(event.dataTransfer);
+                const files = dropped.length > 0 ? dropped : Array.from(event.dataTransfer.files || []);
+                if (files.length > 0) {
                   event.preventDefault();
                   setDragOverComposer(false);
-                  void attachImages(Array.from(event.dataTransfer.files));
+                  void attachImages(files);
                   window.requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
                 }
               }}
@@ -2846,8 +3174,14 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                 </div>
                 <button type="button" className="pl-small-button" aria-label={t('reader.newChat')} title={t('reader.newChat')} disabled={busy} onClick={newConversation}><PlusCircle size={18} aria-hidden="true" /></button>
               </header>
+              <div className="pl-agent-zoom" role="group" aria-label={locale === 'vi' ? 'Cỡ chữ trợ lý' : 'Assistant text size'}>
+                <span>{locale === 'vi' ? 'Cỡ chữ' : 'Text size'}</span>
+                <button type="button" disabled={agentZoom <= 80} onClick={() => setAgentZoom(value => Math.max(80, value - 10))} aria-label={locale === 'vi' ? 'Giảm cỡ chữ trợ lý' : 'Decrease assistant text size'}><Minus size={13} aria-hidden="true" /></button>
+                <button type="button" className="pl-agent-zoom-reset" onClick={() => setAgentZoom(100)} title={locale === 'vi' ? 'Đặt lại cỡ chữ' : 'Reset text size'} aria-label={locale === 'vi' ? 'Đặt lại cỡ chữ trợ lý' : 'Reset assistant text size'}>{agentZoom}%</button>
+                <button type="button" disabled={agentZoom >= 150} onClick={() => setAgentZoom(value => Math.min(150, value + 10))} aria-label={locale === 'vi' ? 'Tăng cỡ chữ trợ lý' : 'Increase assistant text size'}><Plus size={13} aria-hidden="true" /></button>
+              </div>
               <PaperAttachments selected={attachedPapers} onChange={setAttachedPapers} disabled={busy || historyLoading} papers={comparisonPapers} />
-              <div className="pl-chat-scroll" ref={chat} onScroll={event => {
+              <div className="pl-chat-scroll" style={{ '--agent-font-size': `${14 * agentZoom / 100}px` } as CSSProperties} ref={chat} onScroll={event => {
                 const el = event.currentTarget;
                 chatNearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
                 setShowLatest(!chatNearBottom.current);
@@ -2864,23 +3198,6 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                       {t('reader.welcomeHeading2')}
                     </h3>
                     <p>{t('reader.welcomeSub')}</p>
-                    <div className="pl-question-suggestions">
-                      {[
-                        t('reader.sugg1'),
-                        t('reader.sugg2'),
-                        t('reader.sugg3'),
-                      ].map((prompt) => (
-                        <button
-                          key={prompt}
-                          type="button"
-                          disabled={!document || historyLoading}
-                          onClick={() => void ask(prompt)}
-                        >
-                          <span className="pl-followup-label"><MathText text={prompt} /></span>
-                          <ChevronRight size={15} aria-hidden="true" />
-                        </button>
-                      ))}
-                    </div>
                     <span className="pl-assistant-note">
                       {t('reader.citationsNote')}
                     </span>
@@ -2889,7 +3206,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
 
                 {visibleTurns.map((turn, index) => (
                   <ReaderTurnItem
-                    key={turn.result.run_id || index}
+                    key={turn.clientKey || turn.result.run_id || index}
                     turn={turn}
                     index={index}
                     isLatestTurn={index === visibleTurns.length - 1}
@@ -2914,7 +3231,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                       composerRef.current?.focus();
                     }}
                     onCopy={(selectedTurn) => void copyResponse(selectedTurn)}
-                    onAsk={(qText, branchIdx) => void ask(qText, branchIdx)}
+                    onAsk={(qText, branchIdx) => void ask(qText, branchIdx, true)}
                     onVote={(runId, vote) => void handleRunVote(runId, vote)}
                     onSelectCitation={(id, ev) => selectCitation(id, ev)}
                     onJumpTo={(elId, secId) => jumpTo(elId, secId)}
@@ -2957,7 +3274,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
               }}><ArrowDown size={14} aria-hidden="true" /><span>{t('reader.latestResponse')}</span></button></div>}
 
 
-              {editingIndex !== null && <div className="pl-edit-banner"><span>{t('reader.editingBranch', { num: editingIndex + 1 })}</span><button type="button" onClick={() => {setEditingIndex(null); setQuestion('');}} aria-label={t('reader.cancelEdit')}><X size={14} aria-hidden="true" /></button></div>}
+              {editingIndex !== null && <div className="pl-edit-banner"><span>{t('reader.editingBranch', { num: editingIndex + 1 })}</span><button type="button" onClick={() => {setEditingIndex(null); setQuestion(''); imagesRef.current = []; setImages([]);}} aria-label={t('reader.cancelEdit')}><X size={14} aria-hidden="true" /></button></div>}
               <form
                 onPaste={event => {
                   const files = extractClipboardImages(event.clipboardData);
@@ -2973,17 +3290,17 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                 }}
               >
                 <input ref={imageFileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden aria-label={t('reader.attachImagesAria')} onChange={event=>{void attachImages(Array.from(event.target.files || []));event.target.value='';}} />
-                {images.length>0 && (
+                {!busy && images.length>0 && (
                   <div className="pl-image-previews">
                     {images.map(image => (
                       <div key={image.id} className="pl-image-preview-item">
-                        <img src={image.dataUrl} alt={image.name} />
+                        <img src={image.dataUrl} alt={image.name} decoding="async" />
                         <button
                           type="button"
                           className="pl-image-remove"
-                          disabled={busy}
+                          disabled={busy || preparingImages}
                           aria-label={`Remove ${image.name}`}
-                          onClick={() => setImages(current => current.filter(i => i.id !== image.id))}
+                          onClick={() => { const next = imagesRef.current.filter(i => i.id !== image.id); imagesRef.current = next; setImages(next); }}
                         >
                           <X size={12} aria-hidden="true" />
                         </button>
@@ -2991,6 +3308,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                     ))}
                   </div>
                 )}
+                {!busy && localPreviews.length > 0 && <div className="pl-image-previews" aria-label="Preparing images" aria-busy="true">{localPreviews.map(image => <div className="pl-image-preview-item" key={image.data_url}><img src={image.data_url} alt={image.name} decoding="async" referrerPolicy={image.data_url.startsWith('http') ? 'no-referrer' : undefined} /><span className="pl-image-preparing">Preparing…</span></div>)}</div>}
                 <label className="sr-only" htmlFor="pl-paper-question">
                   {awaitingClarification
                     ? t('reader.clarifyPlaceholder')
@@ -3008,13 +3326,16 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                   }
                   value={question}
                   maxLength={4096}
-                  rows={2}
-                  disabled={!document || busy || historyLoading || (chatExhausted && editingIndex === null)}
+                  rows={1}
+                  disabled={!document || historyLoading || (chatExhausted && editingIndex === null)}
+                  onCompositionStart={() => { composing.current = true; }}
+                  onCompositionEnd={() => { composing.current = false; }}
+                  onBlur={() => { composing.current = false; }}
                   onChange={(event) => setQuestion(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    if (event.key === 'Enter' && !event.shiftKey && !composing.current && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                       event.preventDefault();
-                      void ask(question);
+                      if (!busyRef.current) void ask(question);
                     }
                   }}
                 />
@@ -3105,7 +3426,7 @@ export function Reader({ paper, onClose, onOpenLibrary, onOpenConversation, them
                           </span>
                         </div>
                         {busy ? (
-                          <button type="button" className="pl-composer-submit is-stop" aria-label={t('reader.stopResponse')} onClick={() => void stop()}>
+                          <button type="button" className="pl-composer-submit is-stop" aria-label={t('reader.stopResponse')} onClick={event => { event.preventDefault(); void stop(); }}>
                             <Square size={13} aria-hidden="true" />
                           </button>
                         ) : (

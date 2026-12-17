@@ -6,6 +6,7 @@ import { detectDatePreset } from '../storage';
 import type { Category, DatePreset } from '../types';
 
 const QUICK_AI_TOPICS = ['cs.AI', 'cs.LG', 'cs.CL', 'cs.CV', 'cs.RO', 'stat.ML', 'cs.NE', 'cs.IR'];
+const QUICK_STEM_TOPICS = ['cs.AI', 'cs.LG', 'cs.CL', 'math.OC', 'quant-ph', 'stat.ML', 'eess.SP', 'q-bio.QM'];
 
 const DATE_PRESETS: Array<{ id: Exclude<DatePreset, 'custom'>; label: I18nKey }> = [
   { id: 'all', label: 'filter.presetAll' },
@@ -136,7 +137,7 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({
         <div className="sidebar-header">
           <div className="sidebar-title-row">
             <span className="sidebar-title-icon" aria-hidden="true">
-              <SlidersHorizontal size={14} strokeWidth={1.9} />
+              <SlidersHorizontal size={14} strokeWidth={1.75} />
             </span>
             <h2 className="sidebar-heading">{t('filter.refineScope')}</h2>
             {selectedFields.length > 0 && (
@@ -150,7 +151,7 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({
                 className="text-btn filter-reset-btn"
                 onClick={onResetAll}
               >
-                <RotateCcw size={12} strokeWidth={1.9} aria-hidden="true" />
+                <RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" />
                 <span>{t('filter.reset')}</span>
               </button>
             )}
@@ -166,17 +167,18 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({
           </div>
         </div>
 
-        {/* Quick AI topic pills */}
+        {/* Quick topic pills */}
         <section className="filter-section" aria-labelledby="quick-topics-heading">
           <div className="filter-label-row">
             <h3 id="quick-topics-heading" className="filter-label">
-              <Sparkles size={12.5} strokeWidth={1.85} aria-hidden="true" />
-              <span>{t('filter.quickTopics')}</span>
+              <Sparkles size={12.5} strokeWidth={1.75} aria-hidden="true" />
+              <span>{categories.length > 50 ? t('filter.quickStemTopics') : t('filter.quickTopics')}</span>
             </h3>
           </div>
           <div className="topic-pills">
-            {QUICK_AI_TOPICS.map((id) => {
+            {(categories.length > 50 ? QUICK_STEM_TOPICS : QUICK_AI_TOPICS).map((id) => {
               const active = selectedSet.has(id);
+              const matched = categories.find((c) => c.id === id);
               return (
                 <button
                   key={id}
@@ -184,9 +186,9 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({
                   className={`topic-pill ${active ? 'is-selected' : ''}`}
                   aria-pressed={active}
                   onClick={() => onToggleField(id)}
-                  title={`${categoryName({ id, name: id }, t)} (${id})`}
+                  title={`${matched ? matched.name : categoryName({ id, name: id }, t)} (${id})`}
                 >
-                  {active && <Check size={11.5} strokeWidth={2.4} className="topic-pill-check" aria-hidden="true" />}
+                  {active && <Check size={11.5} strokeWidth={2} className="topic-pill-check" aria-hidden="true" />}
                   <span className="topic-pill-code">{id}</span>
                 </button>
               );
@@ -313,14 +315,20 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({
             </p>
           ) : (
             <div className="category-groups">
-              {groupedCategories.map(([groupName, items]) => {
+              {groupedCategories.map(([groupName, items], groupIndex) => {
                 const groupSelectedCount = items.filter((c) => selectedSet.has(c.id)).length;
+                const defaultOpen =
+                  Boolean(categoryFilter.trim()) ||
+                  groupSelectedCount > 0 ||
+                  categories.length <= 50 ||
+                  groupIndex === 0;
                 return (
-                  <details key={groupName} className="category-group" open>
+                  <details key={groupName} className="category-group" open={defaultOpen}>
                     <summary className="category-group-summary">
                       <span className="category-group-label">
-                        <ChevronDown size={14} strokeWidth={1.8} className="category-group-chevron" aria-hidden="true" />
+                        <ChevronDown size={14} strokeWidth={1.75} className="category-group-chevron" aria-hidden="true" />
                         <span>{groupName}</span>
+                        <span className="category-group-count">{items.length}</span>
                       </span>
                       {groupSelectedCount > 0 && (
                         <span className="group-selected-dot">{groupSelectedCount}</span>

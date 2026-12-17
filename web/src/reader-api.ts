@@ -1,5 +1,6 @@
+import {waitForRunSlot} from '../../extension/src/api/run-queue.ts';
 import {validateImageRequest, type ImageInput} from '../../extension/src/api/image-input.ts';
-import type { Paper } from './types';
+import type { Paper, ReaderPassage } from './types';
 import { apiUrl } from './environment.ts';
 import { getAccountToken, notifySessionExpired } from './account-api.ts';
 import { activityStep, isResearchEvent, isApprovedAnswerBlock, type ResearchPhase, type ResearchStep, type ResearchEventType } from '../../extension/src/api/research-progress.ts';
@@ -9,6 +10,8 @@ import { isTerminalRunStatus } from '../../extension/src/api/run-status.ts';
 export interface ReaderDocument {
   paper: Paper;
   content_html: string;
+  license_url?: string | null;
+  ai_allowed?: boolean;
   sections: { id: string; heading: string }[];
   ingest: Record<string, unknown>;
   fetched_at: string;
@@ -21,7 +24,7 @@ export interface Evidence {
   text: string;
   section_heading: string;
   section_path: string;
-  locator: { element_id?: string; xpath?: string };
+  locator: { element_id?: string; xpath?: string; paragraph_index?: number | null };
   section_id?: string | null;
   paper_id?: string;
   source_type?: 'paper' | 'external' | 'comparison' | 'calculation' | 'attachment';
@@ -69,7 +72,8 @@ async function json<T>(path: string, options: RequestInit = {}, authToken?: stri
         detail = body.detail.message;
       }
     } catch { /* Keep a useful message for non-JSON gateway failures. */ }
-    const error = new Error(detail) as Error & { status?: number };
+    const error = new Error(detail) as Error & { status?: number; retrySeconds?: number };
+    if (response.status === 429) error.retrySeconds = Number(response.headers?.get('Retry-After'));
     error.status = response.status;
     throw error;
   }
@@ -82,8 +86,9 @@ async function session(): Promise<string> {
   return token;
 }
 
-async function authenticated<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+async function authenticated<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal, expectedToken?: string): Promise<T> {
   const authToken = await session();
+  if (expectedToken && authToken !== expectedToken) throw new Error('Session changed. Submit the question again.');
   return json<T>(path, {
     method, signal,
     headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' },
@@ -91,24 +96,69 @@ async function authenticated<T>(path: string, method = 'GET', body?: unknown, si
   }, authToken);
 }
 
+// A matching paragraph ID alone is insufficient after an HTML or parser change.
+export async function matchesPassage(doc: ReaderDocument, passage: ReaderPassage): Promise<boolean> {
+  const { paragraphs, parser_version } = doc.ingest;
+  if (parser_version !== passage.parser || !Array.isArray(paragraphs)) return false;
+  const matches = paragraphs.filter((p) => p.id === passage.anchor);
+  if (matches.length !== 1 || matches[0].fingerprint !== passage.span_hash) return false;
+  const bytes = new TextEncoder().encode(doc.content_html);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') === passage.artifact_hash;
+}
+
 export function fetchReader(id: string, signal: AbortSignal): Promise<ReaderDocument> {
   return authenticated(`/catalog/papers/${encodeURIComponent(id)}/reader`, 'GET', undefined, signal);
 }
 
+const ingestedPaperIds = new WeakMap<object, Map<string, string>>();
+
+async function ensureIngestedPaperId(document: ReaderDocument, owner: string, signal: AbortSignal, force = false): Promise<string> {
+  const key = document.ingest;
+  let byOwner = ingestedPaperIds.get(key);
+  if (!force) {
+    const cached = byOwner?.get(owner);
+    if (cached) return cached;
+  }
+  const ingested = await authenticated<{ paper_id: string }>('/papers/ingest', 'POST', document.ingest, signal, owner);
+  if (!byOwner) {
+    byOwner = new Map<string, string>();
+    ingestedPaperIds.set(key, byOwner);
+  }
+  byOwner.set(owner, ingested.paper_id);
+  return ingested.paper_id;
+}
+
 export async function startResearch(document: ReaderDocument, question: string, chatId: string | null,
                                     signal: AbortSignal, attachedPapers: string[] = [],
-                                    deepResearch = false, images: ImageInput[] = []): Promise<ResearchRun> {
-  const ingested = await authenticated<{ paper_id: string }>('/papers/ingest', 'POST', document.ingest, signal);
-  signal.throwIfAborted();
-  const payload = {
-    request_id: crypto.randomUUID(), paper_id: ingested.paper_id, question,
+                                    deepResearch = false, images: ImageInput[] = [], onQueued?: () => void, onSending?: () => void): Promise<ResearchRun> {
+  const owner = await session();
+  const buildPayload = (paperId: string) => ({
+    request_id: crypto.randomUUID(), paper_id: paperId, question,
     ...(attachedPapers.length ? {comparison_paper_ids: attachedPapers} : {}),
     ...(chatId ? {chat_id: chatId} : {}),
     ...(deepResearch ? {deep_research: true} : {}),
     ...(images.length ? {images} : {}),
-  };
+  });
+  let paperId = await ensureIngestedPaperId(document, owner, signal);
+  signal.throwIfAborted();
+  let payload = buildPayload(paperId);
   validateImageRequest(payload);
-  return authenticated('/agent/runs','POST',payload,signal);
+  try {
+    return await waitForRunSlot(() => { onSending?.(); return authenticated<ResearchRun>('/agent/runs', 'POST', payload, signal, owner); }, signal, onQueued);
+  } catch (error) {
+    const status = (error as Error & { status?: number })?.status;
+    const message = error instanceof Error ? error.message : String(error);
+    if ((status === 404 || status === 409) && /paper (?:not found|is not ready)/i.test(message)) {
+      ingestedPaperIds.get(document.ingest)?.delete(owner);
+      paperId = await ensureIngestedPaperId(document, owner, signal, true);
+      signal.throwIfAborted();
+      payload = buildPayload(paperId);
+      validateImageRequest(payload);
+      return await waitForRunSlot(() => { onSending?.(); return authenticated<ResearchRun>('/agent/runs', 'POST', payload, signal, owner); }, signal, onQueued);
+    }
+    throw error;
+  }
 }
 
 export function fetchRun(id: string, signal: AbortSignal): Promise<ResearchRun> {
@@ -117,6 +167,17 @@ export function fetchRun(id: string, signal: AbortSignal): Promise<ResearchRun> 
 
 export function cancelResearch(id: string): Promise<ResearchRun> {
   return authenticated(`/agent/runs/${encodeURIComponent(id)}/cancel`, 'POST');
+}
+
+export async function fetchArxivFigureBlob(url: string): Promise<Blob> {
+  const token = await session();
+  const response = await fetch(apiUrl(`/api/v1/catalog/figure-image?url=${encodeURIComponent(url)}`), {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+  if (!response.ok) {
+    throw new Error(`Could not load figure image (HTTP ${response.status}).`);
+  }
+  return response.blob();
 }
 
 /** Stream actual agent phases, evidence, and progressive response deltas; fetch canonical result on completion.

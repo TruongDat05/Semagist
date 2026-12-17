@@ -24,6 +24,20 @@ export interface Paper {
 
 export type CacheStatus = 'live' | 'cached' | 'stale';
 
+export interface HtmlCheckSummary {
+  verified_count: number;
+  unavailable_count: number;
+  failed_count: number;
+  failed_ids: string[];
+}
+
+export interface RecheckResponse {
+  papers: Paper[];
+  unavailable_ids: string[];
+  failed_ids: string[];
+  checked_at: string;
+}
+
 export interface PapersResponse {
   papers: Paper[];
   next_cursor: string | null;
@@ -34,6 +48,7 @@ export interface PapersResponse {
   fetched_at: string;
   cache_status: CacheStatus;
   warnings: string[];
+  html_checks?: HtmlCheckSummary;
 }
 
 export type SortOption = 'newest' | 'oldest' | 'relevance';
@@ -53,4 +68,31 @@ export interface CatalogQueryState {
   sort: SortOption;
   dateFrom: string;
   dateTo: string;
+}
+
+export interface ReaderPassage {
+  anchor: string;
+  artifact_hash: string;
+  parser: string;
+  span_hash: string;
+}
+
+export interface ResearchWorkSummary {
+  cited_by_count?: number | null;
+  updated_date?: string | null;
+  work_id: string;
+  title: string;
+  authors: string[];
+  published: string | null;
+  abstract: string | null;
+  categories: string[];
+  version: {
+    id: string;
+    kind: string;
+    external_id: string;
+    source_link: {url: string};
+    html: {url: string} | null;
+  };
+  record: {source: string; ids: Record<string,string>};
+  access: Record<string,{outcome: string}>;
 }

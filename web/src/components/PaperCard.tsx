@@ -108,10 +108,10 @@ export const PaperCard: React.FC<PaperCardProps> = ({
           )}
         </div>
 
-        <span className="verified-html-pill" title={t('catalog.htmlLinkedTitle')}>
+        {paper.html_url && <span className="verified-html-pill" title={t('catalog.htmlLinkedTitle')}>
           <FileCheck2 size={13} strokeWidth={1.75} aria-hidden="true" />
           <span>{t('workspace.htmlEditionPill')}</span>
-        </span>
+        </span>}
       </div>
 
       <h3 className="paper-title" translate="no">
@@ -171,7 +171,7 @@ export const PaperCard: React.FC<PaperCardProps> = ({
         </div>
 
         <div className="paper-external-links">
-          <a
+          {paper.html_url && <a
             href={paper.html_url}
             target="_blank"
             rel="noopener noreferrer"
@@ -180,7 +180,7 @@ export const PaperCard: React.FC<PaperCardProps> = ({
           >
             <span>HTML</span>
             <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
-          </a>
+          </a>}
           <a
             href={paper.abstract_url}
             target="_blank"

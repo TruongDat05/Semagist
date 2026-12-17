@@ -1,7 +1,14 @@
+import { StemDiscovery, getAvailableStemSources, isExternalDoiQuery, stemSourceLabel, type StemConfig, type StemSearchMode, type StemSourceOption, type StemViewTab } from './components/StemDiscovery';
+import { getStemCopy } from './components/stem-i18n';
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import 'katex/dist/katex.min.css';
 import {
+  Globe,
+  Layers,
+  Link2,
+  Rss,
+  ChevronDown,
   AlertCircle,
   ArrowLeft,
   LayoutGrid,
@@ -10,10 +17,12 @@ import {
   RotateCcw,
   Search,
   Shield,
-  Sparkles,
+  FileText,
+  Bookmark,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { ApiError, fetchFields, fetchPaperById, fetchHtmlPage, isAbortError } from './api';
+import { ApiError, fetchFields, fetchPaperById, fetchHtmlPage, isAbortError, recheckHtmlEditions, requestJson } from './api';
 import { useI18n } from './i18n';
 import { catalogActivityText, catalogErrorText, catalogWarningText, localizeCategory, type CatalogActivity } from './catalog-presentation';
 import { useAuth, type AuthUser } from './auth';
@@ -35,13 +44,13 @@ import { NotebookView } from './components/NotebookView';
 import { listNotebooks } from './notebooks-api';
 import { fetchConversation } from './reader-api';
 import { CatalogLoading } from './components/CatalogLoading';
-import { BrandLogo, HeroNetworkGraphic } from './components/BrandMark';
+import { ResearchIntro } from './components/ResearchIntro';
+import { BrandLogo } from './components/BrandMark';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { FilterSidebar } from './components/FilterSidebar';
 import { Header } from './components/Header';
 import { LibraryView } from './components/LibraryView';
 import { PaperCard } from './components/PaperCard';
-import { ResearchIntro } from './components/ResearchIntro';
 import {
   buildUrlSearch,
   computeDateRangeForPreset,
@@ -57,6 +66,8 @@ import {
   readUrlState,
 } from './storage';
 import type {
+  HtmlCheckSummary,
+  ReaderPassage,
   CacheStatus,
   Category,
   DatePreset,
@@ -107,7 +118,86 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   introDismissed,
   onDismissIntro,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const stemCopy = useMemo(() => getStemCopy(locale), [locale]);
+  const [stemConfig, setStemConfig] = useState<StemConfig | null>(null);
+  const [searchSource, setSearchSource] = useState<StemSourceOption>('arxiv');
+  const [arxivMode, setArxivMode] = useState<StemSearchMode>('all');
+  const [stemView, setStemView] = useState<StemViewTab>('search');
+  const [stemSearchSeq, setStemSearchSeq] = useState(0);
+  const [searchGuideOpen, setSearchGuideOpen] = useState(false);
+  const searchDockRef = useRef<HTMLDivElement>(null);
+  const searchOptionsRef = useRef<HTMLButtonElement>(null);
+  const availableStemSources = useMemo(() => getAvailableStemSources(stemConfig ?? undefined), [stemConfig]);
+  const stemModeActive = Boolean(stemConfig) && (stemView !== 'search' || searchSource !== 'arxiv' || arxivMode !== 'all');
+
+  useEffect(() => {
+    if (!searchGuideOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (searchDockRef.current && !searchDockRef.current.contains(event.target as Node)) {
+        setSearchGuideOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSearchGuideOpen(false);
+        searchOptionsRef.current?.focus();
+      }
+    };
+    const frame = window.requestAnimationFrame(() => searchDockRef.current?.querySelector<HTMLButtonElement>('#hero-search-options button')?.focus());
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [searchGuideOpen]);
+
+  const activeSearchPlaceholder =
+    searchSource === 'crossref'
+      ? stemCopy.doiPlaceholder
+      : searchSource === 'openalex'
+        ? stemCopy.placeholderOpenalex
+        : searchSource === 'combined'
+          ? stemCopy.placeholderCombined
+          : t('workspace.searchPlaceholder');
+
+  const renderSourceIcon = (src: StemSourceOption) => {
+    if (src === 'openalex') return <Globe size={13} strokeWidth={1.8} aria-hidden="true" />;
+    if (src === 'combined') return <Layers size={13} strokeWidth={1.8} aria-hidden="true" />;
+    if (src === 'crossref') return <Link2 size={13} strokeWidth={1.8} aria-hidden="true" />;
+    return <FileText size={13} strokeWidth={1.8} aria-hidden="true" />;
+  };
+
+  const selectDockSource = (src: StemSourceOption) => {
+    const activeQ = searchDraft.trim() || q.trim();
+    setSearchSource(src);
+    setStemView('search');
+    setSearchGuideOpen(false);
+    searchInputRef.current?.focus();
+    if (src !== 'arxiv') setArxivMode('all');
+    if (src !== 'arxiv' && activeQ && (src !== 'crossref' || isExternalDoiQuery(activeQ))) {
+      setQ(activeQ);
+      setStemSearchSeq((s) => s + 1);
+    }
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setStemConfig(null);
+    setSearchSource('arxiv');
+    setArxivMode('all');
+    setStemView('search');
+    void requestJson<StemConfig>('/api/v1/discovery/sources', controller.signal)
+      .then((cfg) => {
+        if (!controller.signal.aborted) setStemConfig(cfg);
+      })
+      .catch(() => {
+        /* STEM multi-source search is opt-in; silently stay on standard arXiv catalog when unavailable. */
+      });
+    return () => controller.abort();
+  }, [user.id]);
   const initialUrl = useMemo(() => readUrlState(), []);
   const workspaceActiveRef = useRef(active);
   workspaceActiveRef.current = active;
@@ -141,6 +231,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [cacheStatus, setCacheStatus] = useState<CacheStatus | null>(null);
   const [fetchedAt, setFetchedAt] = useState<string>('');
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [htmlChecks, setHtmlChecks] = useState<HtmlCheckSummary | null>(null);
+  const [recheckingFailed, setRecheckingFailed] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -156,7 +248,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   // Reader / deep-link state
   const [activePaper, setActivePaper] = useState<Paper | null>(null);
-  const [mountedReaderPaper, setMountedReaderPaper] = useState<Paper | null>(null);
+  const [mountedReaderPaper, setMountedReaderPaper] = useState<(Paper & { passage?: ReaderPassage }) | null>(null);
   const [deepLinkPaperId, setDeepLinkPaperId] = useState<string | null>(initialUrl.paperId);
   const [usageOpen, setUsageOpen] = useState(() => Boolean(initialUrl.usage && !initialUrl.paperId));
   const [usageInitialAction, setUsageInitialAction] = useState<'overview' | 'redeem' | 'plans'>('overview');
@@ -253,8 +345,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     return () => ctrl.abort();
   }, [active, activePaper, user.id]);
 
-  // Persist user-scoped library
+  // Loading or remounting is never an instruction to overwrite browser data.
+  const lastLibrary = useRef(savedLibrary);
   useEffect(() => {
+    if (lastLibrary.current === savedLibrary) return;
+    lastLibrary.current = savedLibrary;
     setLibraryStorageError(!persistSavedLibrary(savedLibrary, user.id));
   }, [user.id, savedLibrary]);
 
@@ -313,7 +408,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   }, [active, routeSeq, syncedRouteSeq, q, selectedFields, sort, dateFrom, dateTo, tab, viewMode, activePaper, deepLinkPaperId, chatLinkId, chatLinkLoading, usageOpen]);
 
-  // Load arXiv CS + stat.ML taxonomy
+  // Load the enabled arXiv taxonomy
   const loadFields = useCallback(async () => {
     fieldsAbortRef.current?.abort();
     const controller = new AbortController();
@@ -358,7 +453,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     setScanProgressNote(null);
     if (!retryingSameQuery) {
       setPapers([]); setNextCursor(null); setHasMore(false); setScannedCount(0);
-      setWarnings([]); setCacheStatus(null); setFetchedAt('');
+      setWarnings([]); setHtmlChecks(null); setCacheStatus(null); setFetchedAt('');
     } else {
       setCacheStatus(previous=>previous ? 'stale' : previous);
     }
@@ -391,6 +486,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       setCacheStatus(page.cache_status);
       setFetchedAt(page.fetched_at);
       setWarnings(page.warnings);
+      setHtmlChecks(page.html_checks ?? null);
       setScanProgressNote(null);
     } catch (err) {
       if (isAbortError(err) || epoch !== requestEpochRef.current) return;
@@ -409,7 +505,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   // Trigger query when Discover tab is active and query changed
   useEffect(() => {
-    if (!active || tab !== 'discover' || activePaper || deepLinkPaperId || chatLinkLoading || chatLinkId || usageOpen) return;
+    if (!active || tab !== 'discover' || stemModeActive || activePaper || deepLinkPaperId || chatLinkLoading || chatLinkId || usageOpen) return;
     if (completedQueryKeyRef.current === queryKey) return;
     void runCatalogQuery();
     return () => {
@@ -418,7 +514,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       setCatalogLoading(false);
       setLoadingMore(false);
     };
-  }, [active, tab, queryKey, runCatalogQuery, activePaper, deepLinkPaperId, chatLinkLoading, chatLinkId, usageOpen]);
+  }, [active, tab, stemModeActive, queryKey, runCatalogQuery, activePaper, deepLinkPaperId, chatLinkLoading, chatLinkId, usageOpen]);
 
   // Cleanup catalog & deep-link requests on unmount
   useEffect(() => {
@@ -468,6 +564,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       setCacheStatus(previous => previous === 'stale' ? previous : page.cache_status);
       setFetchedAt(previous => !previous || page.fetched_at < previous ? page.fetched_at : previous);
       setWarnings(previous => [...new Set([...previous, ...page.warnings])]);
+      if (page.html_checks) {
+        const incoming = page.html_checks;
+        setHtmlChecks(previous => {
+          const mergedFailed = Array.from(new Set([...(previous?.failed_ids ?? []), ...(incoming.failed_ids ?? [])]));
+          return {
+            verified_count: (previous?.verified_count ?? papers.length) + incoming.verified_count,
+            unavailable_count: (previous?.unavailable_count ?? 0) + incoming.unavailable_count,
+            failed_count: mergedFailed.length,
+            failed_ids: mergedFailed,
+          };
+        });
+      }
       setScanProgressNote(null);
     } catch (err) {
       if (isAbortError(err) || epoch !== requestEpochRef.current) return;
@@ -494,6 +602,40 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     dateFrom,
     dateTo,
   ]);
+
+  const handleRecheckFailed = useCallback(async () => {
+    const failedIds = htmlChecks?.failed_ids ?? [];
+    if (!failedIds.length || recheckingFailed || catalogLoading) return;
+    setRecheckingFailed(true);
+    try {
+      const result = await recheckHtmlEditions(failedIds);
+      if (result.papers.length > 0) {
+        setPapers(previous => {
+          const existing = new Set(previous.map(p => p.id));
+          return [...previous, ...result.papers.filter(p => !existing.has(p.id))];
+        });
+      }
+      setHtmlChecks(previous => {
+        const nextFailed = result.failed_ids ?? [];
+        return {
+          verified_count: (previous?.verified_count ?? papers.length) + result.papers.length,
+          unavailable_count: (previous?.unavailable_count ?? 0) + (result.unavailable_ids?.length ?? 0),
+          failed_count: nextFailed.length,
+          failed_ids: nextFailed,
+        };
+      });
+      if ((result.failed_ids?.length ?? 0) === 0) {
+        setWarnings(previous => previous.filter(w => !/could not be checked/i.test(w)));
+      }
+    } catch (err) {
+      if (!isAbortError(err)) {
+        const msg = err instanceof ApiError ? err.detail : t('catalog.sourceBusy');
+        setCatalogError(msg);
+      }
+    } finally {
+      setRecheckingFailed(false);
+    }
+  }, [htmlChecks, recheckingFailed, catalogLoading, papers.length, t]);
 
   // Deep-link resolution when ?paper=<id> is set without an already-loaded Paper
   const resolveDeepLinkPaper = useCallback(
@@ -645,10 +787,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   }, []);
 
   const openPaper = useCallback(
-    (paper: Paper) => {
+    (paper: Paper, passage?: ReaderPassage) => {
       openerElementRef.current = document.activeElement as HTMLElement | null;
       explicitReaderCloseRef.current = false;
-      setMountedReaderPaper(paper);
+      setMountedReaderPaper(passage ? { ...paper, passage } : paper);
       setActivePaper(paper);
       setDeepLinkPaperId(paper.id);
       setDeepLinkError(null);
@@ -746,23 +888,44 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     setDateFrom('');
     setDateTo('');
     setSort('newest');
+    setArxivMode('all');
   }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (searchDraft.trim() === q.trim() && tab === 'discover') {
+    const trimmed = searchDraft.trim();
+    if (tab !== 'discover') setTab('discover');
+    if (stemConfig && searchSource === 'arxiv' && availableStemSources.includes('crossref') && isExternalDoiQuery(trimmed)) {
+      setSearchSource('crossref');
+      setArxivMode('all');
+      setStemView('search');
+      setQ(trimmed);
+      setStemSearchSeq((s) => s + 1);
+      return;
+    }
+    if (stemConfig && (searchSource !== 'arxiv' || arxivMode !== 'all')) {
+      setStemView('search');
+      setQ(trimmed);
+      if (trimmed && sort === 'newest') setSort('relevance');
+      setStemSearchSeq((s) => s + 1);
+      return;
+    }
+    if (stemView !== 'search') setStemView('search');
+    if (trimmed === q.trim() && tab === 'discover') {
       void runCatalogQuery();
       return;
     }
-    setQ(searchDraft.trim());
-    setSort(searchDraft.trim() ? 'relevance' : 'newest');
-    if (tab !== 'discover') setTab('discover');
+    setQ(trimmed);
+    setSort(trimmed ? 'relevance' : 'newest');
   };
 
   const handleClearSearch = () => {
     setSearchDraft('');
     setQ('');
     setSort('newest');
+    if (stemModeActive && stemView === 'search') {
+      setStemSearchSeq((s) => s + 1);
+    }
     searchInputRef.current?.focus();
   };
 
@@ -784,6 +947,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             <Reader
               key={mountedReaderPaper.id}
               paper={mountedReaderPaper}
+              passage={mountedReaderPaper.passage}
               ownerId={user.id}
               onClose={closeReader}
               active={active && readerVisible}
@@ -909,7 +1073,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               <div className="hero-inner">
                 <div className="hero-copy">
                   <p className="eyebrow">
-                    <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />
                     <span>{t('workspace.eyebrow')}</span>
                   </p>
                   <h1 id="hero-heading" className="hero-title">
@@ -922,62 +1085,171 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                     {t('workspace.heroSub')}
                   </p>
 
-                  <form
-                    className="hero-search-form"
-                    role="search"
-                    aria-label={t('catalog.searchAria')}
-                    onSubmit={handleSearchSubmit}
-                  >
-                    <div className="search-input-box">
-                      <Search
-                        size={18}
-                        strokeWidth={1.75}
-                        className="search-leading-icon"
-                        aria-hidden="true"
-                      />
-                      <input
-                        ref={searchInputRef}
-                        type="search"
-                        maxLength={240}
-                        className="hero-search-input"
-                        placeholder={t('workspace.searchPlaceholder')}
-                        value={searchDraft}
-                        onChange={(e) => {
-                          const next = e.target.value;
-                          setSearchDraft(next);
-                          if (!next && q) {
-                            setQ('');
-                            setSort('newest');
-                          }
-                        }}
-                        aria-label={t('workspace.searchPlaceholder')}
-                      />
-                      {searchDraft ? (
+                  <div ref={searchDockRef} className={`hero-search-dock${stemConfig ? ' has-controls' : ''}`}>
+                    <form
+                      className="hero-search-form"
+                      role="search"
+                      aria-label={t('catalog.searchAria')}
+                      onSubmit={event => { setSearchGuideOpen(false); handleSearchSubmit(event); }}
+                    >
+                      <div className="search-input-box">
+                        <Search
+                          size={18}
+                          strokeWidth={1.75}
+                          className="search-leading-icon"
+                          aria-hidden="true"
+                        />
+                        <input
+                          ref={searchInputRef}
+                          type="search"
+                          maxLength={240}
+                          className="hero-search-input"
+                          placeholder={activeSearchPlaceholder}
+                          value={searchDraft}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setSearchDraft(next);
+                            if (!next && q) {
+                              setQ('');
+                              setSort('newest');
+                              if (stemModeActive && stemView === 'search') {
+                                setStemSearchSeq((s) => s + 1);
+                              }
+                            }
+                          }}
+                          aria-label={activeSearchPlaceholder}
+                        />
+                        {searchDraft ? (
+                          <button
+                            type="button"
+                            className="search-clear-btn"
+                            onClick={handleClearSearch}
+                            aria-label={t('workspace.clearSearch')}
+                          >
+                            <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <kbd className="search-kbd" aria-hidden="true">
+                            /
+                          </kbd>
+                        )}
+                      </div>
+                      {stemConfig && (
                         <button
+                          ref={searchOptionsRef}
                           type="button"
-                          className="search-clear-btn"
-                          onClick={handleClearSearch}
-                          aria-label={t('workspace.clearSearch')}
+                          className={`hero-options-toggle ${searchGuideOpen ? 'is-active' : ''}`}
+                          aria-label={locale === 'vi' ? 'Tùy chọn tìm kiếm' : 'Search options'}
+                          title={`${locale === 'vi' ? 'Tùy chọn tìm kiếm' : 'Search options'} · ${stemSourceLabel(searchSource, stemCopy)}`}
+                          aria-expanded={searchGuideOpen}
+                          aria-controls="hero-search-options"
+                          onClick={() => setSearchGuideOpen(open => !open)}
                         >
-                          <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                          <SlidersHorizontal size={15} aria-hidden="true" />
+                          <span>{stemView === 'saved' ? stemCopy.tabSaved : stemView === 'feed' ? stemCopy.tabFeed : stemSourceLabel(searchSource, stemCopy)}</span>
+                          <ChevronDown size={12} aria-hidden="true" />
                         </button>
-                      ) : (
-                        <kbd className="search-kbd" aria-hidden="true">
-                          /
-                        </kbd>
                       )}
-                    </div>
-                    <button type="submit" className="btn btn-primary search-submit-btn">
-                      {t('workspace.searchBtn')}
-                    </button>
-                  </form>
+                      <button type="submit" className="btn btn-primary search-submit-btn">
+                        {searchSource === 'crossref' ? stemCopy.resolveDoi : t('workspace.searchBtn')}
+                      </button>
+                    </form>
+
+                    {stemConfig && searchGuideOpen && (
+                      <div id="hero-search-options" className="hero-guide-popover" role="region" aria-label={locale === 'vi' ? 'Tùy chọn tìm kiếm' : 'Search options'}>
+                        <div className="hero-guide-head">
+                          <strong>{locale === 'vi' ? 'Tùy chọn tìm kiếm' : 'Search options'}</strong>
+                          <button type="button" className="hero-guide-close" aria-label={stemCopy.closePanel}
+                            onClick={() => { setSearchGuideOpen(false); searchOptionsRef.current?.focus(); }}>
+                            <X size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                        <div className="hero-guide-grid">
+                          <div className="hero-guide-col">
+                            <span className="hero-guide-col-label">{stemCopy.guideSources}</span>
+                            {availableStemSources.map(src => (
+                              <button key={src} type="button"
+                                className={`hero-guide-item ${stemView === 'search' && searchSource === src ? 'is-active' : ''}`}
+                                aria-pressed={stemView === 'search' && searchSource === src}
+                                onClick={() => selectDockSource(src)}>
+                                <span className={`hero-guide-item-title is-${src}`}>
+                                  {renderSourceIcon(src)}<span>{stemSourceLabel(src, stemCopy)}</span>
+                                </span>
+                                <span className="hero-guide-item-desc">{src === 'openalex' ? stemCopy.hintOpenalex : src === 'combined' ? stemCopy.hintCombined : src === 'crossref' ? stemCopy.hintCrossref : stemCopy.hintArxiv}</span>
+                              </button>
+                            ))}
+                          </div>
+                          <div className="hero-guide-col">
+                            {searchSource === 'arxiv' && (
+                              <div className="hero-options-scope">
+                                <label htmlFor="hero-search-scope" className="hero-guide-col-label">{stemCopy.scopeLabel}</label>
+                                <select id="hero-search-scope" className="select-control" aria-label={stemCopy.scopeLabel}
+                                  aria-describedby="hero-search-scope-hint" value={arxivMode}
+                                  onChange={event => {
+                                    setArxivMode(event.target.value as StemSearchMode);
+                                    setStemView('search');
+                                    if (searchDraft.trim() || q.trim() || selectedFields.length > 0) {
+                                      setQ(searchDraft.trim() || q.trim());
+                                      setStemSearchSeq(value => value + 1);
+                                    }
+                                  }}>
+                                  <option value="all">{stemCopy.scopeAll}</option>
+                                  <option value="ti">{stemCopy.scopeTitle}</option>
+                                  <option value="au">{stemCopy.scopeAuthor}</option>
+                                </select>
+                                <p id="hero-search-scope-hint" className="hero-guide-item-desc">{arxivMode === 'all' ? stemCopy.hintScopeAll : arxivMode === 'ti' ? stemCopy.hintScopeTitle : stemCopy.hintScopeAuthor}</p>
+                              </div>
+                            )}
+                            {(stemConfig.library || stemConfig.feed) && <span className="hero-guide-col-label">{stemCopy.guideTools}</span>}
+                            {stemConfig.library && (
+                              <button type="button" className={`hero-guide-item ${stemView === 'saved' ? 'is-active' : ''}`}
+                                aria-pressed={stemView === 'saved'}
+                                onClick={() => { setStemView('saved'); setSearchGuideOpen(false); searchOptionsRef.current?.focus(); }}>
+                                <span className="hero-guide-item-title"><Bookmark size={13} aria-hidden="true" /><span>{stemCopy.tabSaved}</span></span>
+                                <span className="hero-guide-item-desc">{stemCopy.hintSaved}</span>
+                              </button>
+                            )}
+                            {stemConfig.feed && (
+                              <button type="button" className={`hero-guide-item ${stemView === 'feed' ? 'is-active' : ''}`}
+                                aria-pressed={stemView === 'feed'}
+                                onClick={() => { setStemView('feed'); setSearchGuideOpen(false); searchOptionsRef.current?.focus(); }}>
+                                <span className="hero-guide-item-title"><Rss size={13} aria-hidden="true" /><span>{stemCopy.tabFeed}</span></span>
+                                <span className="hero-guide-item-desc">{stemCopy.hintFeed}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                <HeroNetworkGraphic />
               </div>
             </section>
 
-            {/* Workspace: Left Filter Sidebar + Paper Catalogue */}
+            {stemModeActive && stemConfig ? (
+              <StemDiscovery
+                key={user.id}
+                owner={user.id}
+                onOpen={openPaper}
+                embedded
+                initialConfig={stemConfig}
+                externalView={stemView}
+                externalSource={searchSource}
+                externalMode={arxivMode}
+                externalQuery={q}
+                externalField={selectedFields[0] || ''}
+                externalSort={sort}
+                searchSeq={stemSearchSeq}
+                onSelectQuery={(nextQ) => {
+                  setSearchDraft(nextQ);
+                  setQ(nextQ);
+                }}
+                onSortChange={setSort}
+                onFieldChange={(nextField) => setSelectedFields(nextField ? [nextField] : [])}
+              />
+            ) : (
+            /* Workspace: Left Filter Sidebar + Paper Catalogue */
             <div className="workspace-grid">
               <FilterSidebar
                 categories={localizedCategories}
@@ -1105,15 +1377,31 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 {/* Truthful Source Warnings */}
                 {(() => {
                   const visibleWarnings = warnings.filter((w) => !/Atom API/i.test(w));
+                  const hasFailedChecks = (htmlChecks?.failed_ids?.length ?? 0) > 0;
                   return visibleWarnings.length > 0 ? (
                     <div className="warnings-banner" role="status">
                       <AlertCircle size={16} strokeWidth={1.75} aria-hidden="true" />
                       <ul>
                         {visibleWarnings.map((w, idx) => (
-                          <li key={idx}>{catalogWarningText(w, t)}</li>
+                          <li key={idx}>{catalogWarningText(w, t, htmlChecks)}</li>
                         ))}
                       </ul>
-                      <button type="button" className="text-btn" onClick={() => void runCatalogQuery(true)}>{t('catalog.refreshResults')}</button>
+                      <div className="warnings-actions">
+                        {hasFailedChecks && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={recheckingFailed || catalogLoading}
+                            onClick={() => void handleRecheckFailed()}
+                          >
+                            <RefreshCw size={13} className={recheckingFailed ? 'spin-icon' : undefined} aria-hidden="true" />
+                            <span>{t(recheckingFailed ? 'catalog.recheckingFailed' : 'catalog.retryFailedChecks')}</span>
+                          </button>
+                        )}
+                        <button type="button" className="text-btn" disabled={catalogLoading} onClick={() => void runCatalogQuery(true)}>
+                          {t('catalog.refreshResults')}
+                        </button>
+                      </div>
                     </div>
                   ) : null;
                 })()}
@@ -1255,6 +1543,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                     <div className="pagination-bar">
                       <p className="pagination-summary">
                         {t('catalog.pagination', { count: papers.length, scanned: scannedCount })}
+                        {htmlChecks && htmlChecks.unavailable_count > 0 && (
+                          <> · {t('catalog.unavailableSummary', { count: htmlChecks.unavailable_count })}</>
+                        )}
                       </p>
 
                       {hasMore && nextCursor ? (
@@ -1283,6 +1574,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 )}
               </section>
             </div>
+            )}
           </div>
         ) : tab === 'notes' ? (
           <NotebookView
@@ -1324,15 +1616,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         )}
       </main>
 
-      <footer className="site-footer">
-        <div className="footer-inner">
-          <div className="footer-brand-meta">
-            <span className="footer-brand-title">{t('workspace.footerTag')}</span>
-            <span>{t('workspace.footerMeta')}</span>
-          </div>
-
-        </div>
-      </footer>
 
       {usageOpen && !activePaper && !deepLinkPaperId && (
         <Suspense fallback={null}>

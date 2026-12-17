@@ -84,3 +84,21 @@ test('account libraries are separated and do not silently claim guest records',(
  assert.deepEqual(loadSavedLibrary('bob'),[]);
  assert.equal(loadSavedLibrary().length,1);
 });
+
+test('invalid owner data survives attempted empty persistence', () => {
+  for (const raw of ['{broken','[{"savedAt":"old","paper":null}]']) {
+    store.set('semagist_saved_library_v1:a',raw);
+    assert.equal(persistSavedLibrary(loadSavedLibrary('a'),'a'),false);
+    assert.equal(store.get('semagist_saved_library_v1:a'),raw);
+  }
+});
+
+test('import inventory excludes guest, other owner, and private text and retains malformed positions',async()=>{
+  const {libraryInventory}=await import('../src/storage.ts');
+  const key='semagist_saved_library_v1';
+  store.set(key,'[{"text":"guest"}]');
+  store.set(key+':other','[{"text":"other"}]');
+  store.set(key+':me',JSON.stringify([null,{paper:{id:'hep-th/9901001v1',abstract:'private'},savedAt:'2026-01-01'}]));
+  assert.deepEqual(libraryInventory('me'),[{key:'',saved_at:''},{key:'hep-th/9901001v1',saved_at:'2026-01-01'}]);
+  assert.throws(()=>libraryInventory(''));
+});
