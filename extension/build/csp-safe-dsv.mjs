@@ -1,17 +1,29 @@
-import fs from 'node:fs/promises';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-// d3-dsv compiles column names with new Function. Extension CSP forbids that.
+const converterPath = fileURLToPath(new URL('../src/rendering/dsv-record.ts', import.meta.url));
+
+// Keep the locally bundled renderer compatible with the extension's strict CSP.
 export const cspSafeDsvPlugin = {
-  name: 'csp-safe-dsv',
+  name: 'csp-safe-renderer-dependencies',
   setup(build) {
-    build.onLoad({ filter: /[/\\]d3-dsv[/\\]dist[/\\]d3-dsv\.mjs$/ }, async ({ path }) => {
-      const source = await fs.readFile(path, 'utf8');
-      const original = /function objectConverter\(columns\) \{\s*return new Function\("d", "return \{" \+ columns\.map\(function\(name, i\) \{\s*return JSON\.stringify\(name\) \+ ": d\[" \+ i \+ "\] \|\| \\\"\\\"";\s*\}\)\.join\(","\) \+ "\}"\);\s*\}/;
-      if (!original.test(source)) throw new Error('Unexpected d3-dsv source; refusing a CSP-unsafe extension build');
-      return {
-        contents: source.replace(original, 'function objectConverter(columns) { return function(d) { const row = {}; columns.forEach((name, i) => { row[name] = d[i] || ""; }); return row; }; }'),
-        loader: 'js',
-      };
+    build.onLoad({ filter: /[\\/]node_modules[\\/].*\.[cm]?js$/ }, args => {
+      const original = fs.readFileSync(args.path, 'utf8');
+      let source = original;
+      if (/[\\/]d3-dsv[\\/]dist[\\/]d3-dsv\.mjs$/.test(args.path)) {
+        const converter = /function objectConverter\(columns\) \{[\s\S]*?\n\}/;
+        if (!converter.test(source) || !source.match(converter)[0].includes('new Function')) {
+          throw new Error('d3-dsv converter changed; review its CSP-safe adaptation before release.');
+        }
+        source = `import { dsvObjectConverter as semagistObjectConverter } from ${JSON.stringify(converterPath)};\n` +
+          source.replace(converter, 'const objectConverter = semagistObjectConverter;');
+      }
+      // Lodash code embedded in renderer dependencies has this legacy fallback.
+      // globalThis is available in every supported Chrome version and needs no eval.
+      source = source.replace(/\bFunction\s*\(\s*(['"])return this\1\s*\)\s*\(\s*\)/g, 'globalThis');
+      if (source === original) return;
+      return { contents: source, loader: 'js', resolveDir: path.dirname(args.path) };
     });
   },
 };

@@ -451,7 +451,7 @@ describe('Sidepanel API Client and Workflow', () => {
         '../src/sidepanel/library'
       );
 
-      const saved1 = await saveNote({
+      const saved1 = await saveNote('alice', {
         paperId: 'paper_1',
         arxivId: '1706.03762',
         version: 'v7',
@@ -461,7 +461,7 @@ describe('Sidepanel API Client and Workflow', () => {
         type: 'answer',
       });
 
-      await saveNote({
+      await saveNote('alice', {
         paperId: 'paper_1',
         arxivId: '1706.03762',
         version: 'v7',
@@ -473,7 +473,8 @@ describe('Sidepanel API Client and Workflow', () => {
         evidenceId: 'S1.p1',
       });
 
-      const notes = await getNotes('1706.03762');
+      const notes = await getNotes('alice', '1706.03762');
+      expect(await getNotes('bob', '1706.03762')).toEqual([]);
       expect(notes.length).toBeGreaterThanOrEqual(2);
 
       const md = exportNotesToMarkdown(
@@ -488,8 +489,8 @@ describe('Sidepanel API Client and Workflow', () => {
       expect(md).toContain('[1 Introduction]');
 
       // Delete note
-      await deleteNote(saved1.id);
-      const afterDel = await getNotes('1706.03762');
+      await deleteNote('alice', saved1.id);
+      const afterDel = await getNotes('alice', '1706.03762');
       expect(afterDel.find((n) => n.id === saved1.id)).toBeUndefined();
     });
 

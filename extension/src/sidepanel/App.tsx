@@ -14,15 +14,17 @@ import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { readAccountToken, ACCOUNT_KEY } from '../api/account-session';
 import { ApiClient } from '../api/client';
 import { usePaper } from './usePaper';
-import { useAgentRun, ComposerAttachment } from './useAgentRun';
+import { useAgentRun, ChatMessage, ComposerAttachment } from './useAgentRun';
 import { Header } from './Header';
 import { ConversationView } from './ConversationView';
 import { Composer } from './Composer';
+import { ComparePapersBar, type ComparisonPaperOption } from './ComparePapersBar';
+import { getBackendOrigin } from './credits';
 import { AccountProfile, CreditSummary, EvidenceItem } from '../api/types';
 import { PageType, JumpStatus } from '../messages';
 import { saveNote } from './library';
 import { IconLogo } from './Icons';
-import { AccountPanel, claimLegacyStorage } from './AccountPanel';
+import { AccountPanel } from './AccountPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { PaperNotesView } from './PaperNotesView';
 import {
@@ -70,7 +72,7 @@ export const AuthenticatedReader: React.FC = () => {
     setError('');
     try {
       const next = await client.getAccount();
-      await claimLegacyStorage(next.owner_id);
+      // Unscoped legacy records remain local pending explicit ownership confirmation.
       setAccount(next);
     } catch (e) {
       setError((e as Error).message);
@@ -160,11 +162,19 @@ const Workspace: React.FC<{
 
   const [chatRevision, setChatRevision] = useState(0);
   const [jumpFeedback, setJumpFeedback] = useState<string | null>(null);
-  const [queryError, setQueryError] = useState<string | null>(null);
+  const [indexingTurn, setIndexingTurn] = useState<ChatMessage | null>(null);
+  const indexingEpoch = React.useRef(0);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [composerDraft, setComposerDraft] = useState<string>('');
   const [deepResearch, setDeepResearch] = useState<boolean>(false);
   const [credits, setCredits] = useState<CreditSummary | null>(null);
+  const [comparisonPapers, setComparisonPapers] = useState<ComparisonPaperOption[]>([]);
+  const [attachedPaperIds, setAttachedPaperIds] = useState<string[]>([]);
+  const [editingTurn, setEditingTurn] = useState<{ index: number; originalText: string } | null>(null);
+  const [dragOverWorkspace, setDragOverWorkspace] = useState(false);
+  const [droppedImages, setDroppedImages] = useState<{ id: number; files: File[] } | null>(null);
+  const dragDepthRef = React.useRef(0);
+  const dropSeqRef = React.useRef(0);
 
   const refreshCredits = useCallback(async () => {
     try {
@@ -180,6 +190,36 @@ const Workspace: React.FC<{
   useEffect(() => {
     void refreshCredits();
   }, [refreshCredits, account.owner_id]);
+
+  // Load previously indexed papers from chat history for multi-paper comparison
+  useEffect(() => {
+    let active = true;
+    void client
+      .getChats()
+      .then((chats) => {
+        if (!active || !Array.isArray(chats)) return;
+        const seen = new Set<string>();
+        const options: ComparisonPaperOption[] = [];
+        for (const chat of chats) {
+          const pid = (chat.paper_id || '').trim();
+          if (!pid || pid === paperId || seen.has(pid)) continue;
+          seen.add(pid);
+          const match = (chat.canonical_url || '').match(/(\d{4}\.\d{4,5}(?:v\d+)?)/);
+          options.push({
+            paperId: pid,
+            title: chat.paper_title || chat.title || (match ? `arXiv:${match[1]}` : pid),
+            arxivId: match?.[1],
+          });
+        }
+        setComparisonPapers(options);
+      })
+      .catch(() => {
+        // Supplemental comparison picker never blocks the workspace.
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, account.owner_id, paperId]);
 
   const toggleTheme = useCallback(() => {
     const nextTheme: ThemePreset =
@@ -217,14 +257,18 @@ const Workspace: React.FC<{
   });
 
   useEffect(() => {
-    setQueryError(null);
     setJumpFeedback(null);
     setSaveFeedback(null);
+    setEditingTurn(null);
+    setAttachedPaperIds((prev) => prev.filter((id) => id !== paperId));
   }, [paperId]);
 
   useEffect(() => {
     setComposerDraft('');
-  }, [context?.canonicalUrl, context?.arxivId, context?.version]);
+    setEditingTurn(null);
+    setIndexingTurn(null);
+    return () => { indexingEpoch.current++; };
+  }, [context?.canonicalUrl, context?.arxivId, context?.version, chatRevision]);
 
   const wasBusyRef = React.useRef(false);
   useEffect(() => {
@@ -239,21 +283,51 @@ const Workspace: React.FC<{
     attachments?: ComposerAttachment[]
   ) => {
     if (!queryText.trim() && (!attachments || attachments.length === 0)) return;
-    setQueryError(null);
     setJumpFeedback(null);
     setSaveFeedback(null);
 
     let activeId = paperId;
     if (!activeId) {
-      activeId = await analyze();
+      const epoch = ++indexingEpoch.current;
+      const turn: ChatMessage = { id: 'indexing', role: 'user', content: queryText, attachments, timestamp: Date.now() };
+      setIndexingTurn(turn);
+      activeId = await analyze().catch(() => null);
+      if (epoch !== indexingEpoch.current) return;
+      if (!activeId) {
+        setIndexingTurn({ ...turn, error: 'Could not index the paper. Check that it has fully loaded.' });
+        return;
+      }
     }
-    if (!activeId) {
-      setQueryError('Could not index paper. Please make sure the paper page is fully loaded.');
-      return;
-    }
+    setIndexingTurn(null);
 
-    await startRun(queryText, attachments, activeId, { deepResearch });
+    const editMessageIndex = editingTurn?.index;
+    setEditingTurn(null);
+    await startRun(queryText, attachments, activeId, {
+      deepResearch,
+      comparisonPaperIds: attachedPaperIds,
+      editMessageIndex,
+    });
   };
+
+  const handleToggleComparisonPaper = useCallback((targetPaperId: string) => {
+    setAttachedPaperIds((prev) =>
+      prev.includes(targetPaperId)
+        ? prev.filter((id) => id !== targetPaperId)
+        : prev.length >= 3
+          ? prev
+          : [...prev, targetPaperId]
+    );
+  }, []);
+
+  const handleEditUserMessage = useCallback((index: number, content: string) => {
+    setEditingTurn({ index, originalText: content });
+    setComposerDraft(content);
+  }, []);
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingTurn(null);
+    setComposerDraft('');
+  }, []);
 
   const handleJump = useCallback(
     async (item: EvidenceItem) => {
@@ -290,7 +364,7 @@ const Workspace: React.FC<{
   const handleSaveAnswerToNotes = async (text: string) => {
     if (!paperId || !context?.arxivId) return;
     try {
-      await saveNote({
+      await saveNote(account.owner_id, {
         paperId,
         arxivId: context.arxivId,
         version: context.version || 'unknown',
@@ -320,8 +394,15 @@ const Workspace: React.FC<{
     setTimeout(() => setSaveFeedback(null), 4000);
   };
 
-  const isBusy = agentPolling;
-  const displayError = paperError || queryError || agentError;
+  const isBusy = agentPolling || Boolean(indexingTurn && !indexingTurn.error);
+  const displayError = paperError || agentError;
+  const isCreditError = Boolean(
+    displayError && /(credit|quota|balance|insufficient|hết hạn mức|top up)/i.test(displayError)
+  );
+  const lastMsg = messages.length > 0 ? messages[messages.length - 1] : null;
+  const awaitingClarification = Boolean(
+    !agentPolling && lastMsg?.role === 'assistant' && lastMsg.status === 'needs_clarification'
+  );
 
   if (loading) {
     return (
@@ -352,11 +433,14 @@ const Workspace: React.FC<{
         onNewConversation={() => {
           resetConversation();
           setComposerDraft('');
+          setEditingTurn(null);
+          setAttachedPaperIds([]);
           setChatRevision((value) => value + 1);
           setView('chat');
         }}
         isBusy={isBusy}
         isAnalyzing={analyzing}
+        activeStep={agentActiveStep}
         displayName={account.identities[0]?.display_name || account.name}
         account={account}
         credits={credits}
@@ -437,6 +521,8 @@ const Workspace: React.FC<{
             restoreConversation(saved);
             const last = [...saved.messages].reverse().find(message=>message.role==='assistant');
             setDeepResearch(Boolean(last?.researchOptions?.deep_research ?? last?.answeringMetadata?.deep_research));
+            setAttachedPaperIds(last?.researchOptions?.comparison_paper_ids || []);
+            setEditingTurn(null);
             setComposerDraft('');
             setChatRevision((value) => value + 1);
             setView('chat');
@@ -452,7 +538,17 @@ const Workspace: React.FC<{
       {/* Global alert for paper/query errors (shown only in chat view) */}
       {view === 'chat' && displayError ? (
         <div className="alert alert-danger global-paper-alert" role="alert">
-          {displayError}
+          <div className="global-paper-alert-body">{displayError}</div>
+          {isCreditError && (
+            <a
+              href={`${getBackendOrigin()}/workspace?usage=1`}
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-primary btn-sm global-paper-alert-cta"
+            >
+              Top up Credits
+            </a>
+          )}
         </div>
       ) : null}
 
@@ -499,31 +595,84 @@ const Workspace: React.FC<{
 
       {/* HTML Page flow */}
       {view === 'chat' && context?.pageType === PageType.HTML ? (
-        <div className="qa-workspace" aria-label="Paper Assistant Workspace">
+        <div
+          className={`qa-workspace ${dragOverWorkspace ? 'is-drag-over' : ''}`}
+          aria-label="Paper Assistant Workspace"
+          onDragEnter={(event) => {
+            if (event.dataTransfer?.types?.includes('Files')) {
+              event.preventDefault();
+              dragDepthRef.current += 1;
+              setDragOverWorkspace(true);
+            }
+          }}
+          onDragOver={(event) => {
+            if (event.dataTransfer?.types?.includes('Files')) {
+              event.preventDefault();
+            }
+          }}
+          onDragLeave={(event) => {
+            if (event.dataTransfer?.types?.includes('Files')) {
+              event.preventDefault();
+              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+              if (dragDepthRef.current === 0) setDragOverWorkspace(false);
+            }
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            dragDepthRef.current = 0;
+            setDragOverWorkspace(false);
+            const imageFiles = Array.from(event.dataTransfer?.files || []).filter((file) =>
+              /^image\/(png|jpeg|webp)$/i.test(file.type)
+            );
+            if (imageFiles.length > 0) {
+              dropSeqRef.current += 1;
+              setDroppedImages({ id: dropSeqRef.current, files: imageFiles });
+            }
+          }}
+        >
+          {dragOverWorkspace && (
+            <div className="workspace-drop-overlay" aria-hidden="true">
+              <div className="workspace-drop-card">
+                <strong>Drop figures or equations to attach</strong>
+                <span>PNG, JPEG, or WebP · up to 5 images</span>
+              </div>
+            </div>
+          )}
+
           <ConversationView
             paperTitle={paperStatus?.title}
-            messages={messages}
-            onFollowUp={(question) => handleAsk(question)}
+            arxivId={context?.arxivId || undefined}
+            messages={indexingTurn ? [...messages, indexingTurn] : messages}
+            onEditMessage={indexingTurn ? undefined : handleEditUserMessage}
+            editingIndex={editingTurn?.index ?? null}
             exhausted={budget?.chat_exhausted}
             onJump={handleJump}
             onSaveAnswer={handleSaveAnswerToNotes}
             onFeedback={(messageId, vote) => void submitMessageFeedback(messageId, vote)}
-            onRetry={()=>retryLastTurn({deepResearch})}
-            isBusy={agentPolling}
+            onRetry={() => retryLastTurn({ deepResearch, comparisonPaperIds: attachedPaperIds })}
+            isBusy={isBusy}
             activeStep={agentActiveStep}
           />
 
-          <p className="companion-data-notice">
-            Questions, paper passages and attached images are sent to Semagist and its AI provider to answer your request.
-            {' '}<a href={privacyUrl()} target="_blank" rel="noreferrer">Privacy</a>
-          </p>
+          {indexingTurn && (indexingTurn.error ? (
+            <div role="alert">{indexingTurn.error} <button type="button" disabled={analyzing}
+              onClick={() => void handleAsk(indexingTurn.content, indexingTurn.attachments)}>Retry question</button></div>
+          ) : <span role="status">Indexing the paper…</span>)}
+          <ComparePapersBar
+            papers={comparisonPapers}
+            selectedIds={attachedPaperIds}
+            onToggle={handleToggleComparisonPaper}
+            onClear={() => setAttachedPaperIds([])}
+            disabled={isBusy || budget?.chat_exhausted}
+          />
+
           {/* Accessible Multiline Composer */}
           <Composer
-            key={`${context?.canonicalUrl || context?.arxivId}:${chatRevision}`}
+            key={`${context?.canonicalUrl || context?.arxivId}:${context?.version || ''}:${chatRevision}`}
             onSend={handleAsk}
-            onStop={cancelRun}
-            isBusy={agentPolling}
-            disabled={false}
+            onStop={indexingTurn ? () => { indexingEpoch.current++; setIndexingTurn(null); } : cancelRun}
+            isBusy={isBusy}
+            submitBlocked={analyzing}
             tokensUsed={budget?.tokens_used}
             tokenLimit={Math.max(
               ['pro', 'max', 'ultimate', 'unlimited'].includes(String(credits?.plan?.plan || '').toLowerCase()) ? 2_000_000 : 500_000,
@@ -535,6 +684,11 @@ const Workspace: React.FC<{
             onDraftChange={setComposerDraft}
             deepResearch={deepResearch}
             onToggleDeepResearch={setDeepResearch}
+            awaitingClarification={awaitingClarification}
+            editingMessage={Boolean(editingTurn)}
+            onCancelEdit={handleCancelEdit}
+            externalDroppedFiles={droppedImages}
+            privacyHref={privacyUrl()}
           />
         </div>
       ) : null}

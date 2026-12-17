@@ -213,6 +213,7 @@ export interface AgentRunRequest {
   chat_id?: string;
   images?: Array<{ name: string; data_url: string }>;
   deep_research?: boolean;
+  comparison_paper_ids?: string[];
 }
 
 export interface GroundingSummary {

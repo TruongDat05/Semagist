@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { IconSend, IconStop, IconImage, IconSparkles } from './Icons';
+import { IconArrowUp, IconClose, IconStop, IconImage, IconSparkles } from './Icons';
 import { ComposerAttachment } from './useAgentRun';
-import {extractClipboardImages, MAX_IMAGES, prepareImage, validateImageRequest} from '../api/image-input';
+import {extractClipboardImages, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_IMAGES_BYTES, prepareImage, validateImageRequest} from '../api/image-input';
 export {prepareImage} from '../api/image-input';
 import { CHAT_TOKEN_LIMIT } from '../api/types';
 
@@ -10,6 +10,7 @@ export interface ComposerProps {
   onStop: () => void;
   isBusy: boolean;
   disabled?: boolean;
+  submitBlocked?: boolean;
   draftText?: string;
   onDraftChange?: (text: string) => void;
   placeholder?: string;
@@ -19,6 +20,11 @@ export interface ComposerProps {
   usageEstimated?: boolean;
   deepResearch?: boolean;
   onToggleDeepResearch?: (next: boolean) => void;
+  awaitingClarification?: boolean;
+  editingMessage?: boolean;
+  onCancelEdit?: () => void;
+  externalDroppedFiles?: { id: number; files: File[] } | null;
+  privacyHref?: string;
   locale?: string;
 }
 
@@ -60,17 +66,25 @@ function resolveDeepResearchCopy(locale?: string) {
   return DEEP_RESEARCH_COPY[raw] || DEEP_RESEARCH_COPY.en;
 }
 
-export const Composer: React.FC<ComposerProps> = ({ onSend, onStop, isBusy, disabled = false,
-  draftText, onDraftChange, placeholder = 'Ask about this paper…',
+export const Composer: React.FC<ComposerProps> = ({ onSend, onStop, isBusy, disabled = false, submitBlocked = false,
+  draftText, onDraftChange, placeholder = 'Ask Semagist about this paper…',
   tokensUsed = 0, tokenLimit = CHAT_TOKEN_LIMIT, exhausted = false,
-  deepResearch = false, onToggleDeepResearch, locale,
+  deepResearch = false, onToggleDeepResearch, awaitingClarification = false,
+  editingMessage = false, onCancelEdit, externalDroppedFiles = null, privacyHref, locale,
 }) => {
   const [internal, setInternal] = useState('');
   const [error, setError] = useState('');
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const [preparing, setPreparing] = useState(false);
+  const [previews, setPreviews] = useState<{name: string; url: string}[]>([]);
+  const preparing = previews.length > 0;
+  const submitted = useRef(false);
+  useEffect(() => {
+    if (!isBusy) submitted.current = false;
+  }, [isBusy, draftText, internal, attachments.length]);
+  useEffect(() => () => previews.forEach(item => URL.revokeObjectURL(item.url)), [previews]);
   const input = useRef<HTMLInputElement>(null);
   const attaching = useRef(false);
+  const lastDropId = useRef<number | null>(null);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -78,21 +92,41 @@ export const Composer: React.FC<ComposerProps> = ({ onSend, onStop, isBusy, disa
   const update = (text: string) => { setInternal(text); onDraftChange?.(text); };
   const deepCopy = resolveDeepResearchCopy(locale);
   useEffect(() => { if (textarea.current) { textarea.current.style.height = 'auto'; textarea.current.style.height = `${Math.min(150, Math.max(34, textarea.current.scrollHeight))}px`; } }, [value]);
+  useEffect(() => {
+    if (editingMessage) {
+      textarea.current?.focus();
+    }
+  }, [editingMessage]);
 
   const attach = async (files: File[]) => {
     if (isBusy || disabled || exhausted || attaching.current || !files.length) return;
-    attaching.current = true; setPreparing(true); setError('');
+    attaching.current = true; setError('');
     try {
       if (attachments.length + files.length > MAX_IMAGES) throw new Error('Attach at most 5 images.');
-      const next = [...attachments, ...await Promise.all(files.map(prepareImage))];
+      setPreviews(files.map(file => ({name: file.name, url: URL.createObjectURL(file)})));
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      }
+      const usedBytes = attachments.reduce((sum, img) => sum + (img.size || 0), 0);
+      const remainingBudget = Math.max(64 * 1024, MAX_IMAGES_BYTES - usedBytes);
+      const perImageBudget = Math.min(MAX_IMAGE_BYTES, Math.floor(remainingBudget / files.length));
+      const next = [...attachments, ...await Promise.all(files.map(file => prepareImage(file, { maxBytes: perImageBudget })))];
       validateImageRequest({images:next.map(image=>({name:image.name,data_url:image.dataUrl!}))});
       setAttachments(next);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not prepare this image.'); }
-    finally { attaching.current=false; setPreparing(false); }
+    finally { attaching.current=false; setPreviews([]); }
   };
+
+  useEffect(() => {
+    if (externalDroppedFiles && externalDroppedFiles.id !== lastDropId.current) {
+      lastDropId.current = externalDroppedFiles.id;
+      void attach(externalDroppedFiles.files);
+    }
+  }, [externalDroppedFiles]);
   const send = () => {
-    if (isBusy) { onStop(); return; }
-    if (disabled || exhausted || preparing || (!value.trim() && attachments.length === 0)) return;
+    if (isBusy || submitted.current || composing.current || attaching.current) return;
+    if (disabled || submitBlocked || exhausted || preparing || (!value.trim() && attachments.length === 0)) return;
+    submitted.current = true;
     const outgoingText = value.trim() || (locale === 'vi' ? 'Phân tích hình ảnh đính kèm trong ngữ cảnh bài báo này.' : 'Analyze the attached image(s) in the context of this paper.');
     const outgoingAttachments = attachments.length ? [...attachments] : undefined;
     setAttachments([]);
@@ -107,15 +141,72 @@ export const Composer: React.FC<ComposerProps> = ({ onSend, onStop, isBusy, disa
   const pctLeft = Math.max(0, Math.min(100, Math.round(((tokenLimit - used) / Math.max(1, tokenLimit)) * 100)));
   const windowLeftText = `${pctLeft}% window left`;
   const label = exhausted ? `${windowLeftText} · Start a new session` : windowLeftText;
+  const resolvedPlaceholder = awaitingClarification
+    ? 'Clarify your question for Semagist…'
+    : placeholder;
   return <footer className="composer-container" aria-label="Message Composer"
-    onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); }}>
-    <div className="composer-box">
+    onDragOver={event => event.preventDefault()} onDrop={event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const files = extractClipboardImages(event.dataTransfer);
+      if (files.length) void attach(files);
+    }}>
+    <div className={`composer-box ${deepResearch ? 'is-deep-research' : ''} ${awaitingClarification ? 'is-clarification' : ''} ${editingMessage ? 'is-editing' : ''}`}>
+      {editingMessage && (
+        <div className="composer-context-banner is-editing" role="status">
+          <span>Editing previous question — sending will branch from here</span>
+          {onCancelEdit && (
+            <button
+              type="button"
+              className="composer-context-dismiss"
+              onClick={onCancelEdit}
+              aria-label="Cancel editing"
+            >
+              <IconClose size={12} />
+            </button>
+          )}
+        </div>
+      )}
+      {awaitingClarification && !editingMessage && (
+        <div className="composer-context-banner is-clarification" role="status">
+          <span>Semagist needs a quick clarification to continue</span>
+        </div>
+      )}
       <input ref={input} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden aria-label="Attach research images" onChange={event=>{void attach(Array.from(event.target.files || []));event.target.value='';}} />
-      {attachments.length>0 && <div className="composer-image-previews">{attachments.map(image=><div key={image.id}><img src={image.dataUrl} alt={image.name}/><button type="button" aria-label={`Remove ${image.name}`} disabled={isBusy} onClick={()=>setAttachments(current=>current.filter(i=>i.id!==image.id))}>×</button></div>)}</div>}
+      {(attachments.length > 0 || preparing) && (
+        <div className="composer-image-previews">
+          {attachments.map(image=>(
+            <div key={image.id} className="composer-image-thumb">
+              <img src={image.dataUrl} alt={image.name} decoding="async" />
+              <button type="button" aria-label={`Remove ${image.name}`} disabled={isBusy || preparing} onClick={()=>setAttachments(current=>current.filter(i=>i.id!==image.id))}>×</button>
+            </div>
+          ))}
+          {previews.map(item => (
+            <div className="composer-image-thumb" key={item.url}>
+              <img src={item.url} alt={item.name} decoding="async" />
+            </div>
+          ))}
+          {preparing && <span role="status">Preparing images…</span>}
+          <span className="composer-image-count" aria-label={`${attachments.length + previews.length} of ${MAX_IMAGES} images attached`}>
+            {attachments.length + previews.length}/{MAX_IMAGES}
+          </span>
+        </div>
+      )}
       <label htmlFor="semagist-composer-input" className="sr-only">Ask a research question</label>
       <textarea id="semagist-composer-input" ref={textarea} className="composer-textarea" value={value} onChange={event => update(event.target.value)} onInput={event => update(event.currentTarget.value)}
         onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
-        onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current) { event.preventDefault(); send(); } }}
+        onBlur={() => { composing.current = false; }}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && editingMessage && onCancelEdit) {
+            event.preventDefault();
+            onCancelEdit();
+            return;
+          }
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && !composing.current) {
+            event.preventDefault();
+            send();
+          }
+        }}
         onPaste={event => {
       const files = extractClipboardImages(event.clipboardData);
       if (files.length) {
@@ -123,7 +214,7 @@ export const Composer: React.FC<ComposerProps> = ({ onSend, onStop, isBusy, disa
         void attach(files);
       }
     }}
-        placeholder={placeholder} rows={1} maxLength={1024} disabled={disabled || exhausted} aria-label="Ask a question about this paper" />
+        placeholder={resolvedPlaceholder} rows={1} maxLength={4096} disabled={disabled || exhausted} aria-label="Ask a question about this paper" />
       <div className="composer-toolbar">
         <div className="composer-tools">
           <button type="button" className="composer-icon-action-btn" disabled={disabled || exhausted || isBusy || preparing} onClick={()=>input.current?.click()} aria-label="Upload figure or diagram" title="Attach up to 5 images (512 KiB each, 1600 KiB total after preparation)"><IconImage size={16} /></button>
@@ -165,14 +256,27 @@ export const Composer: React.FC<ComposerProps> = ({ onSend, onStop, isBusy, disa
               <circle cx="16" cy="16" r="11.5" className="token-progress" pathLength="100" strokeDasharray={`${usedRatio * 100} 100`} /></svg>
             <span className="token-meter-tooltip" role="tooltip">{windowLeftText}</span>
           </div>
-          <button type="button" className={`composer-btn ${isBusy ? 'composer-btn-stop' : 'composer-btn-send'}`} onClick={send}
-            disabled={!isBusy && (disabled || exhausted || preparing || (!value.trim() && attachments.length === 0))} aria-label={isBusy ? 'Stop generating response' : 'Send question'}>
-            {isBusy ? <IconStop size={13} /> : <IconSend size={14} />}
+          <button type="button" className={`composer-btn ${isBusy ? 'composer-btn-stop' : 'composer-btn-send'}`} onClick={isBusy ? onStop : send}
+            disabled={!isBusy && (disabled || submitBlocked || exhausted || preparing || (!value.trim() && attachments.length === 0))} aria-label={isBusy ? 'Stop generating response' : 'Send question'}>
+            {isBusy ? <IconStop size={12} /> : <IconArrowUp size={15} />}
           </button>
         </div>
       </div>
     </div>
     {error && <p className="description text-warning" role="alert">{error}</p>}
-    {exhausted || nearFull ? <p className="context-notice" role="status">{exhausted ? 'Context đã hết. Vui lòng tạo session mới.' : 'Context sắp hết. Vui lòng tạo session mới.'}</p> : <div className="composer-hint">{deepResearch ? deepCopy.active : 'Enter sends · Shift+Enter adds a line'}</div>}
+    {exhausted || nearFull ? (
+      <p className="context-notice" role="status">
+        {exhausted ? 'Context đã hết. Vui lòng tạo session mới.' : 'Context sắp hết. Vui lòng tạo session mới.'}
+      </p>
+    ) : (
+      <div className="composer-hint">
+        <span>{deepResearch ? deepCopy.active : 'Enter sends · Shift+Enter newline'}</span>
+        {privacyHref && (
+          <a href={privacyHref} target="_blank" rel="noreferrer" className="composer-privacy-link">
+            Privacy
+          </a>
+        )}
+      </div>
+    )}
   </footer>;
 };

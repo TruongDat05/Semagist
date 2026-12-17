@@ -13,6 +13,7 @@ import { ActivityProgress } from '../src/sidepanel/ActivityProgress';
 import { Answer } from '../src/sidepanel/Answer';
 import { Header } from '../src/sidepanel/Header';
 import { ConversationView } from '../src/sidepanel/ConversationView';
+import { ComparePapersBar } from '../src/sidepanel/ComparePapersBar';
 import { ChatMessage } from '../src/sidepanel/useAgentRun';
 import { ApiClient } from '../src/api/client';
 import { useAgentRun } from '../src/sidepanel/useAgentRun';
@@ -62,6 +63,25 @@ describe('Conversational UI Components and State Machine', () => {
   });
 
   describe('Composer Component', () => {
+    it('keeps drafts editable and ignores Enter without cancelling a pending response', async () => {
+      const onSend = vi.fn(), onStop = vi.fn();
+      const render = (busy: boolean) => act(async () => root.render(
+        <Composer onSend={onSend} onStop={onStop} isBusy={busy} />));
+      await render(true);
+      const area = container.querySelector('textarea')!;
+      const enter = (keyCode = 13) => area.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', keyCode, bubbles: true}));
+      expect(area.disabled).toBe(false);
+      await act(async () => { setInputValue(area, 'Giải thích đơn giản hơn'); enter(); });
+      expect(onStop).not.toHaveBeenCalled();
+      expect(onSend).not.toHaveBeenCalled();
+      await render(false);
+      await act(async () => { enter(229); });
+      expect(onSend).not.toHaveBeenCalled();
+      await act(async () => { enter(); enter(); });
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(onSend).toHaveBeenCalledWith('Giải thích đơn giản hơn');
+    });
+
     it('uses one profile for technical questions', async () => {
       const onSend = vi.fn();
       await act(async () => root.render(<Composer onSend={onSend} onStop={vi.fn()} isBusy={false} />));
@@ -306,13 +326,11 @@ describe('Conversational UI Components and State Machine', () => {
     });
   });
 
-  it('renders contextual follow-ups and forwards the chosen question', async () => {
+  it('hides suggestions returned by older runs', async () => {
     const follow = vi.fn();
     await act(async () => root.render(<ConversationView messages={[{id:'a',role:'assistant',timestamp:0,status:'completed',content:'A supported explanation.',answerBlocks:[{text:'A supported explanation.',evidence_ids:['p1']}],followUps:['How would we isolate the retriever in an ablation?']}]} onFollowUp={follow} onSelectEvidence={vi.fn()} onJump={vi.fn()} onSaveAnswer={vi.fn()} onRetry={vi.fn()} isBusy={false} />));
-    const button = container.querySelector('.follow-up-question') as HTMLButtonElement;
-    expect(button.textContent).toContain('isolate the retriever');
-    await act(async () => button.click());
-    expect(follow).toHaveBeenCalledWith('How would we isolate the retriever in an ablation?');
+    expect(container.querySelector('.follow-up-question')).toBeNull();
+    expect(container.textContent).not.toContain('isolate the retriever');
     expect(container.querySelector('.starter-chip')).toBeNull();
   });
 
@@ -1050,7 +1068,7 @@ Bài báo đề xuất **T-RAG** [C1] với cấu trúc:
       expect(onJump).not.toHaveBeenCalled();
     });
 
-    it('renders inline LaTeX in follow-up suggestions and omits internal partial/search boilerplate when answered', async () => {
+    it('shows math in the answer without suggestions or search boilerplate', async () => {
       const follow = vi.fn();
       await act(async () =>
         root.render(
@@ -1081,10 +1099,8 @@ Bài báo đề xuất **T-RAG** [C1] với cấu trúc:
       expect(container.textContent).not.toContain('Partially supported');
       expect(container.textContent).not.toContain('Search queries checked');
       expect(container.querySelector('.answer-limitations')).toBeNull();
-      const followBtn = container.querySelector('.follow-up-question') as HTMLButtonElement;
-      expect(followBtn.querySelector('.katex')).not.toBeNull();
-      await act(async () => followBtn.click());
-      expect(follow).toHaveBeenCalledWith('Loss occupancy và loss số lượng primitive $\\mathcal{L}_K$ khác nhau thế nào?');
+      expect(container.querySelector('.follow-up-question')).toBeNull();
+      expect(container.querySelector('.katex')).not.toBeNull();
     });
 
     it('renders interactive Like and Dislike buttons on completed answers', async () => {
@@ -1120,6 +1136,235 @@ Bài báo đề xuất **T-RAG** [C1] với cấu trúc:
       expect(dislikeBtn.getAttribute('aria-pressed')).toBe('false');
       await act(async () => dislikeBtn.click());
       expect(onFeedback).toHaveBeenCalledWith('run_vote_1_a', 'dislike');
+    });
+
+    it('keeps the paper title and omits suggested starter tasks', async () => {
+      const onFollowUp = vi.fn();
+      await act(async () =>
+        root.render(
+          <ConversationView
+            paperTitle="Attention Is All You Need"
+            arxivId="1706.03762"
+            messages={[]}
+            onFollowUp={onFollowUp}
+            onJump={vi.fn()}
+            onRetry={vi.fn()}
+            isBusy={false}
+          />
+        )
+      );
+
+      const cards = container.querySelectorAll('.starter-mission-card');
+      expect(cards.length).toBe(0);
+      expect(container.querySelector('.starter-paper-id')?.textContent).toBe('1706.03762');
+
+      expect(onFollowUp).not.toHaveBeenCalled();
+    });
+
+    it('supports editing a previous user question via the Edit action button', async () => {
+      const onEditMessage = vi.fn();
+      await act(async () =>
+        root.render(
+          <ConversationView
+            messages={[
+              { id: 'u1', role: 'user', content: 'Original question?', timestamp: 1 },
+              {
+                id: 'a1',
+                role: 'assistant',
+                content: 'Answer.',
+                timestamp: 2,
+                status: 'completed',
+                answerBlocks: [{ text: 'Answer.', evidence_ids: [] }],
+              },
+            ]}
+            onFollowUp={vi.fn()}
+            onEditMessage={onEditMessage}
+            onJump={vi.fn()}
+            onRetry={vi.fn()}
+            isBusy={false}
+          />
+        )
+      );
+
+      const editBtn = container.querySelector('button[aria-label="Edit question"]') as HTMLButtonElement;
+      expect(editBtn).not.toBeNull();
+      await act(async () => editBtn.click());
+      expect(onEditMessage).toHaveBeenCalledWith(0, 'Original question?');
+    });
+
+    it('renders ComparePapersBar and enforces the 3-paper comparison limit', async () => {
+      const onToggle = vi.fn();
+      const onClear = vi.fn();
+      const papers = [
+        { paperId: 'p1', title: 'Paper One', arxivId: '2401.00001' },
+        { paperId: 'p2', title: 'Paper Two', arxivId: '2401.00002' },
+        { paperId: 'p3', title: 'Paper Three', arxivId: '2401.00003' },
+        { paperId: 'p4', title: 'Paper Four', arxivId: '2401.00004' },
+      ];
+
+      await act(async () =>
+        root.render(
+          <ComparePapersBar
+            papers={papers}
+            selectedIds={['p1', 'p2', 'p3']}
+            onToggle={onToggle}
+            onClear={onClear}
+          />
+        )
+      );
+
+      expect(container.querySelector('.compare-papers-count')?.textContent).toBe('3/3');
+      const optionButtons = container.querySelectorAll('.compare-paper-option') as NodeListOf<HTMLButtonElement>;
+      expect(optionButtons[3].disabled).toBe(true);
+
+      const clearBtn = container.querySelector('.compare-papers-clear-btn') as HTMLButtonElement;
+      await act(async () => clearBtn.click());
+      expect(onClear).toHaveBeenCalledTimes(1);
+    });
+
+    it('supports 4096-character prompts, clarification banner, and edit-cancel controls in Composer', async () => {
+      const onCancelEdit = vi.fn();
+      await act(async () =>
+        root.render(
+          <Composer
+            onSend={vi.fn()}
+            onStop={vi.fn()}
+            isBusy={false}
+            awaitingClarification={true}
+            editingMessage={true}
+            onCancelEdit={onCancelEdit}
+          />
+        )
+      );
+
+      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      expect(textarea.maxLength).toBe(4096);
+      expect(container.querySelector('.composer-box')?.classList.contains('is-clarification')).toBe(true);
+      expect(container.querySelector('.composer-box')?.classList.contains('is-editing')).toBe(true);
+
+      const cancelBtn = container.querySelector('button[aria-label="Cancel editing"]') as HTMLButtonElement;
+      await act(async () => cancelBtn.click());
+      expect(onCancelEdit).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders a single visible fallback status in ActivityProgress when running with zero steps', async () => {
+      await act(async () =>
+        root.render(
+          <ActivityProgress
+            steps={[]}
+            running={true}
+            status="running"
+            fallback="Sending images…"
+          />
+        )
+      );
+      const statusNodes = container.querySelectorAll('.research-progress-current[role="status"]');
+      expect(statusNodes.length).toBe(1);
+      expect(statusNodes[0].textContent).toContain('Sending images…');
+      expect(container.querySelector('.research-progress-announcement')).toBeNull();
+    });
+
+    it('hides Sending images fallback in ConversationView while activeStep is Queued', async () => {
+      await act(async () =>
+        root.render(
+          <ConversationView
+            messages={[
+              {
+                id: 'u-img-1',
+                role: 'user',
+                content: 'Analyze image',
+                attachments: [{ id: 'i1', name: 'fig.png', type: 'image/png', size: 100, dataUrl: 'data:image/png;base64,AA==' }],
+                timestamp: 1,
+              },
+              {
+                id: 'a-img-1',
+                role: 'assistant',
+                content: '',
+                status: 'queued',
+                isStreaming: true,
+                timestamp: 2,
+              },
+            ]}
+            onJump={vi.fn()}
+            onRetry={vi.fn()}
+            isBusy={true}
+            activeStep="Queued · Waiting for another question to finish…"
+          />
+        )
+      );
+      expect(container.textContent).toContain('Queued · Waiting for another question to finish…');
+      expect(container.textContent).not.toContain('Sending images…');
+    });
+
+    it('Composer drop stops propagation to parent wrapper and resets composing on blur', async () => {
+      const parentDrop = vi.fn();
+      const onSend = vi.fn();
+      await act(async () =>
+        root.render(
+          <div onDrop={parentDrop}>
+            <Composer onSend={onSend} onStop={vi.fn()} isBusy={false} draftText="Xin chào" />
+          </div>
+        )
+      );
+      const footer = container.querySelector('footer.composer-container') as HTMLElement;
+      const dropEvent = new Event('drop', { bubbles: true, cancelable: true }) as any;
+      dropEvent.dataTransfer = { files: [], items: [] };
+      await act(async () => {
+        footer.dispatchEvent(dropEvent);
+      });
+      expect(parentDrop).not.toHaveBeenCalled();
+
+      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      await act(async () => {
+        textarea.focus();
+        textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        textarea.blur();
+      });
+      await act(async () => {
+        textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      });
+      expect(onSend).toHaveBeenCalledTimes(1);
+    });
+
+    it('useAgentRun does not abort an in-flight run when paperId transitions from null to overridePaperId', async () => {
+      let resolveCreate: ((v: any) => void) | null = null;
+      let aborted = false;
+      const client = {
+        createAgentRun: vi.fn((_req: any, signal?: AbortSignal) => {
+          signal?.addEventListener('abort', () => { aborted = true; });
+          return new Promise((resolve) => { resolveCreate = resolve; });
+        }),
+        cancelAgentRun: vi.fn(async () => ({})),
+        streamAgentRun: vi.fn(),
+        getAgentRun: vi.fn(),
+      } as any;
+
+      let latestHook: ReturnType<typeof useAgentRun> | null = null;
+      const Harness: React.FC<{ pid: string | null }> = ({ pid }) => {
+        latestHook = useAgentRun({
+          client,
+          paperId: pid,
+          canonicalUrl: 'https://arxiv.org/abs/2401.00001v1',
+          arxivId: '2401.00001',
+        });
+        return null;
+      };
+
+      await act(async () => {
+        root.render(<Harness pid={null} />);
+      });
+      await act(async () => {
+        void latestHook!.startRun('Explain Theorem 1', undefined, 'paper_override_1');
+      });
+      // Simulate React updating paperId prop from null -> 'paper_override_1' while createAgentRun is in flight.
+      await act(async () => {
+        root.render(<Harness pid="paper_override_1" />);
+      });
+      expect(aborted).toBe(false);
+      expect(client.cancelAgentRun).not.toHaveBeenCalled();
+      if (resolveCreate) {
+        (resolveCreate as (v: any) => void)({ run_id: 'r1', status: 'completed', answer_blocks: [{ text: 'Done', evidence_ids: [] }], evidence: [] });
+      }
     });
   });
 });

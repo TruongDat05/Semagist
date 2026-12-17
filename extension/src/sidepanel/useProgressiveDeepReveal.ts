@@ -132,9 +132,10 @@ export function useProgressiveDeepReveal<T extends RevealBlock>(
     if (!shouldAnimate || cursor.done || cursor.key !== runKey) return;
 
     const currentChunks = tokenizedBlocks[cursor.blockIndex] || [];
-    // Adaptive pacing: natural streaming speed (~24-28ms/step) while capping very long answers.
-    const stepSize = totalChunks > 450 ? 4 : totalChunks > 220 ? 3 : totalChunks > 90 ? 2 : 1;
-    const stepDelayMs = totalChunks > 350 ? 18 : 26;
+    // Smooth, crisp reveal (~1.0-1.5s total even for long Deep Research answers)
+    // while keeping initial partial state and brief section cadence.
+    const stepSize = Math.max(2, Math.ceil(totalChunks / 55));
+    const stepDelayMs = 14;
 
     if (cursor.chunkIndex >= currentChunks.length) {
       const nextBlockIndex = cursor.blockIndex + 1;
@@ -161,7 +162,7 @@ export function useProgressiveDeepReveal<T extends RevealBlock>(
           pausing: false,
           done: false,
         });
-      }, 240);
+      }, 65);
       return () => window.clearTimeout(pauseTimer);
     }
 
@@ -187,7 +188,7 @@ export function useProgressiveDeepReveal<T extends RevealBlock>(
       return () => window.clearTimeout(timer);
     }
 
-    const delay = cursor.pausing ? 220 : stepDelayMs;
+    const delay = cursor.pausing ? 55 : stepDelayMs;
     const timer = window.setTimeout(() => {
       setCursor({
         key: runKey,

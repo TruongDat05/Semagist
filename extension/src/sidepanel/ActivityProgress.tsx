@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { progressMessage, type ResearchStep } from '../api/research-progress';
-import { IconCheck, IconChevronDown } from './Icons';
+import { IconAlertTriangle, IconCheck, IconChevronDown, IconClose } from './Icons';
 import './ActivityProgress.css';
 
 interface ActivityProgressProps {
@@ -11,6 +11,8 @@ interface ActivityProgressProps {
   liveReveal?: boolean;
 }
 
+type ProgressTone = 'running' | 'completed' | 'partial' | 'failed' | 'stopped';
+
 export function ActivityProgress({
   steps = [],
   running,
@@ -19,12 +21,16 @@ export function ActivityProgress({
   liveReveal = false,
 }: ActivityProgressProps) {
   const [expanded, setExpanded] = useState(running);
+  const prevRunningRef = useRef<boolean>(running);
   const runStartRef = useRef<number | null>(running ? Date.now() : null);
   const [liveSeconds, setLiveSeconds] = useState<number>(0);
   const [ackChars, setAckChars] = useState<number>(0);
 
   useEffect(() => {
-    setExpanded(running);
+    if (prevRunningRef.current !== running) {
+      setExpanded(running);
+      prevRunningRef.current = running;
+    }
     if (!running) {
       runStartRef.current = null;
       return;
@@ -83,7 +89,17 @@ export function ActivityProgress({
   // answer. The persisted terminal result takes precedence over step phases.
   const finished = !running && (status === 'completed' ||
     (!status && !activities.some(step => step.phase === 'failed' || step.phase === 'started')));
+  const tone: ProgressTone = running
+    ? 'running'
+    : finished
+      ? 'completed'
+      : status === 'partial'
+        ? 'partial'
+        : status === 'failed'
+          ? 'failed'
+          : 'stopped';
   const formatElapsed = (sec: number) => `${sec < 1 ? sec.toFixed(2) : sec.toFixed(1)}s`;
+  const formatStepDuration = (ms: number) => (ms < 100 ? '<0.1s' : `${(ms / 1000).toFixed(1)}s`);
   const timing = elapsed === null ? (activities.length ? ` · ${activities.length} ${activities.length === 1 ? 'step' : 'steps'}` : '') : ` · ${formatElapsed(elapsed)}`;
   const summaryLabel = running
     ? 'Researching'
@@ -98,53 +114,88 @@ export function ActivityProgress({
       ? ackMessage.slice(0, Math.max(1, ackChars))
       : ackMessage;
 
+  const showFallbackStatus = running && activities.length === 0;
+  const showCurrentFooter = running && ((!expanded && !showFallbackStatus) || (liveReveal && Boolean(summary)));
+
   return (
-    <div className={`research-progress ${running ? 'is-running' : 'is-complete'}`}>
-      {acknowledgment && (
+    <div className={`research-progress ${running ? 'is-running' : 'is-complete'} is-${tone}`} data-status={tone}>
+      {running && acknowledgment && (
         <p className="research-acknowledgment">
           {displayedAck}
-          {liveReveal && running && ackChars < ackMessage.length && (
+          {liveReveal && ackChars < ackMessage.length && (
             <span className="research-typing-caret" aria-hidden="true" />
           )}
         </p>
       )}
-      <details className="research-progress-details" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+      <details
+        className="research-progress-details"
+        data-status={tone}
+        open={expanded}
+        onToggle={event => {
+          const isOpen = event.currentTarget.open;
+          if (isOpen !== expanded) setExpanded(isOpen);
+        }}
+      >
         <summary>
           {running ? (
             <span className="research-progress-spinner" aria-hidden="true" />
+          ) : tone === 'partial' ? (
+            <span className="research-progress-done-icon is-partial" aria-hidden="true">
+              <IconAlertTriangle size={11} strokeWidth={2.2} />
+            </span>
+          ) : tone === 'failed' || tone === 'stopped' ? (
+            <span className={`research-progress-done-icon is-${tone}`} aria-hidden="true">
+              <IconClose size={10} strokeWidth={2.3} />
+            </span>
           ) : (
-            <span className="research-progress-done-icon" aria-hidden="true">
-              <IconCheck size={11} />
+            <span className="research-progress-done-icon is-completed" aria-hidden="true">
+              <IconCheck size={11} strokeWidth={2.3} />
             </span>
           )}
           <span className="research-progress-summary-text">{summaryLabel}</span>
+          {running && elapsed !== null && (
+            <span className="research-progress-live-pill" aria-hidden="true">{elapsed.toFixed(1)}s</span>
+          )}
           <IconChevronDown size={13} className="research-progress-chevron" aria-hidden="true" />
         </summary>
+        {!running && acknowledgment && (
+          <p className="research-acknowledgment-archived">{ackMessage}</p>
+        )}
         {activities.length > 0 && <ol aria-label="Research activities">
           {activities.map((step, index) => (
             <li key={step.operation_id || index} data-phase={step.phase || 'pending'}>
               <span className={`research-progress-dot dot-${step.phase || 'pending'}`} aria-hidden="true">
-                {step.phase === 'completed' ? <IconCheck size={10} /> : step.phase === 'started' && running ? <span className="research-progress-mini-spin" /> : null}
+                {step.phase === 'completed' ? <IconCheck size={10} /> : step.phase === 'started' && running ? <span className="research-progress-mini-spin" /> : step.phase === 'failed' ? <IconClose size={8} /> : null}
               </span>
               <span className="research-progress-step-msg">{progressMessage(step.message)}</span>
               <span className={`research-progress-phase is-${step.phase || 'pending'}`}>
-                {step.phase === 'failed' ? 'Interrupted' : step.phase === 'started' ? (running ? 'Running' : 'Interrupted') : typeof step.duration_ms === 'number' ? `${(step.duration_ms / 1000).toFixed(1)}s` : step.phase === 'completed' ? '' : ''}
+                {step.phase === 'failed' ? 'Interrupted' : step.phase === 'started' ? (running ? 'Running' : 'Interrupted') : typeof step.duration_ms === 'number' ? formatStepDuration(step.duration_ms) : step.phase === 'completed' ? '' : ''}
               </span>
             </li>
           ))}
         </ol>}
         {summary && <p className="research-summary">{progressMessage(summary.message)}</p>}
       </details>
-      {running && <>
-        <div role="status" aria-live="polite" aria-atomic="true" className="research-progress-announcement">{latest ? progressMessage(latest.message) : fallback}</div>
+      {showFallbackStatus && (
+        <div role="status" aria-live="polite" aria-atomic="true" className="research-progress-current">
+          <span className="research-progress-current-step">{fallback}</span>
+        </div>
+      )}
+      {running && !showFallbackStatus && (
+        <div role="status" aria-live="polite" aria-atomic="true" className="research-progress-announcement">
+          {progressMessage(latest.message)}
+        </div>
+      )}
+      {showCurrentFooter && (
         <div aria-hidden="true" className="research-progress-current">
-          <span>{latest ? progressMessage(latest.message) : fallback}</span>
+          {!expanded && !showFallbackStatus && (
+            <span className="research-progress-current-step">{latest ? progressMessage(latest.message) : fallback}</span>
+          )}
           {liveReveal && summary && (
             <span className="research-live-insight">{progressMessage(summary.message)}</span>
           )}
-          {elapsed !== null && <span className="research-progress-live-time">Researching · {elapsed.toFixed(1)}s</span>}
         </div>
-      </>}
+      )}
     </div>
   );
 }

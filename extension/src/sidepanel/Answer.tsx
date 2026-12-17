@@ -8,7 +8,7 @@
 
 import React, { useId, useState } from 'react';
 import { AnswerBlock, EvidenceItem } from '../api/types';
-import { answerProvenance, evidenceFor } from '../api/research-evidence';
+import { answerProvenance, evidenceFor, sortCitationIdsByPaperOrder } from '../api/research-evidence';
 import { cleanMarkdownContent, MarkdownRenderer } from './MarkdownRenderer';
 import {
   IconCopy,
@@ -17,6 +17,7 @@ import {
   IconJump,
   IconSparkles,
   IconExternalLink,
+  IconRefresh,
   IconThumbUp,
   IconThumbDown,
 } from './Icons';
@@ -31,6 +32,7 @@ export interface AnswerProps {
   onJump?: (item: EvidenceItem) => void;
   feedbackVote?: 'like' | 'dislike' | null;
   onFeedback?: (vote: 'like' | 'dislike') => void;
+  onRegenerate?: () => void;
   fallbackText?: string;
   isStreaming?: boolean;
   activeStreamingBlockIndex?: number;
@@ -48,10 +50,10 @@ export const Answer: React.FC<AnswerProps> = ({
   onJump,
   feedbackVote = null,
   onFeedback,
+  onRegenerate,
   fallbackText,
   isStreaming = false,
   activeStreamingBlockIndex = -1,
-  isReasoningPause = false,
   paperTitle,
 }) => {
   const equationScope = useId();
@@ -87,7 +89,8 @@ export const Answer: React.FC<AnswerProps> = ({
     }
   };
 
-  const citationIds = [...new Set(answerBlocks.flatMap(block => block.evidence_ids || []))].filter(id => evidenceFor(evidence, id));
+  const rawCitationIds = [...new Set(answerBlocks.flatMap(block => block.evidence_ids || []))].filter(id => evidenceFor(evidence, id));
+  const citationIds = sortCitationIdsByPaperOrder(rawCitationIds, evidence);
   const citationLabels = Object.fromEntries(citationIds.map((id, index) => [id, index + 1]));
   const isExternalSource = (item: EvidenceItem) =>
     item.source_type === 'external' || item.source_type === 'comparison' ||
@@ -162,7 +165,7 @@ export const Answer: React.FC<AnswerProps> = ({
             {activeStreamingBlockIndex >= 0 && (
               <div className="pl-deep-reveal-status" role="status" aria-live="polite">
                 <span className="pl-deep-reveal-dot" aria-hidden="true" />
-                <span>{isReasoningPause ? 'Continuing reasoning…' : 'Writing verified response…'}</span>
+                <span>Showing the response…</span>
               </div>
             )}
           </>
@@ -174,7 +177,9 @@ export const Answer: React.FC<AnswerProps> = ({
             onCitationClick={handleCitationClick}
             citationEvidence={evidence}
             paperTitle={paperTitle}
-            citationLabels={Object.fromEntries(evidence.map((item, index) => [item.passage_id, index + 1]))}
+            citationLabels={Object.fromEntries(
+              sortCitationIdsByPaperOrder(evidence.map((item) => item.passage_id), evidence).map((id, index) => [id, index + 1]),
+            )}
             streaming={isStreaming}
           />
         )}
@@ -197,6 +202,9 @@ export const Answer: React.FC<AnswerProps> = ({
                 const item = evidenceFor(evidence, id);
                 if (!item) return null;
                 const title = item.source_title || paperTitle || item.section_heading || '';
+                const section = item.section_heading || item.section_path || '';
+                const displayLabel = !isExternalSource(item) && section ? section : title;
+                const fullTooltip = [title, section].filter(Boolean).join(' · ');
                 const url = item.source_url && /^https?:\/\//.test(item.source_url)
                   ? item.source_url
                   : item.locator?.xpath && /^https?:\/\//.test(item.locator.xpath)
@@ -212,7 +220,7 @@ export const Answer: React.FC<AnswerProps> = ({
                     >
                       [{citationLabels[id]}]
                     </button>
-                    <span className="answer-reference-title">{title}</span>
+                    <span className="answer-reference-title" title={fullTooltip}>{displayLabel}</span>
                     {url ? (
                       <a href={url} target="_blank" rel="noopener noreferrer" className="answer-reference-link" aria-label="Open source">
                         <IconExternalLink size={11} />
@@ -250,6 +258,19 @@ export const Answer: React.FC<AnswerProps> = ({
             >
               {saved ? <IconCheck size={14} className="text-success" /> : <IconBookmark size={14} />}
               <span className="action-label">{saved ? 'Saved' : 'Save'}</span>
+            </button>
+          ) : null}
+
+          {onRegenerate ? (
+            <button
+              type="button"
+              className="action-btn"
+              onClick={onRegenerate}
+              title="Regenerate response"
+              aria-label="Regenerate response"
+            >
+              <IconRefresh size={13.5} />
+              <span className="action-label">Regenerate</span>
             </button>
           ) : null}
 

@@ -1,3 +1,4 @@
+import {waitForRunSlot, RUN_BUSY_MESSAGE} from './run-queue';
 import { backendOrigin } from './environment';
 import {validateImageRequest} from './image-input';
 /**
@@ -38,7 +39,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
-    message: string
+    message: string,
+    public retrySeconds = 5
   ) {
     super(message);
     this.name = 'ApiError';
@@ -123,9 +125,13 @@ export class ApiClient {
 
   private async request<T>(
     endpoint: string,
-    options: RequestInit = {}
+    options: RequestInit = {},
+    expectedToken?: string
   ): Promise<T> {
     await this.ensureSession();
+    if (expectedToken && this.token !== expectedToken) {
+      throw new ApiError(401, 'SESSION_CHANGED', 'Session changed. Submit the question again.');
+    }
     const url = `${this.baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
     const headers: Record<string, string> = {};
     if (options.headers) {
@@ -178,6 +184,9 @@ export class ApiClient {
       } else if (response.status === 404) {
         throw new ApiError(404, 'NOT_FOUND', `Not found: ${detail}`);
       } else if (response.status === 429) {
+        if (detail === RUN_BUSY_MESSAGE) {
+          throw new ApiError(429, 'RUN_BUSY', detail, Number(response.headers?.get('Retry-After')) || 5);
+        }
         throw new ApiError(429, 'QUOTA_EXCEEDED', detail);
       } else if (response.status === 413) {
         throw new ApiError(413, 'PAYLOAD_TOO_LARGE', `Payload too large: ${detail}`);
@@ -214,12 +223,15 @@ export class ApiClient {
     });
   }
 
-  async createAgentRun(req: AgentRunRequest): Promise<AgentRunResponse> {
+  async createAgentRun(req: AgentRunRequest, signal?: AbortSignal, onQueued?: () => void): Promise<AgentRunResponse> {
     validateImageRequest(req);
-    return this.request<AgentRunResponse>('/api/v1/agent/runs', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    });
+    await this.ensureSession();
+    const session = this.token;
+    const body = JSON.stringify(req);
+    // Keep in-flight POSTs observable so the hook can cancel late admission.
+    return waitForRunSlot(() => this.request<AgentRunResponse>(
+      '/api/v1/agent/runs', {method: 'POST', body}, session,
+    ), signal, onQueued);
   }
 
   async getAgentRun(runId: string): Promise<AgentRunResponse> {

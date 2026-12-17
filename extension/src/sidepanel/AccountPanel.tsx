@@ -39,7 +39,7 @@ const THEME_PRESET_CARDS: Array<{
   {
     id: 'light',
     label: 'White',
-    description: 'Soft white canvas, black ink',
+    description: 'Warm archival paper, deep ink',
     previewClass: 'preset-preview-light',
     dotClass: 'preview-dot-light',
     lineClass: 'preview-line',
@@ -48,7 +48,7 @@ const THEME_PRESET_CARDS: Array<{
   {
     id: 'dark',
     label: 'Black',
-    description: 'Deep black canvas, white ink',
+    description: 'Obsidian slate canvas, crisp ink',
     previewClass: 'preset-preview-dark',
     dotClass: 'preview-dot-dark',
     lineClass: 'preview-line preview-line-dark',
@@ -410,7 +410,7 @@ export function AccountPanel({
         <div className="section-header-row">
           <div>
             <h3>Appearance</h3>
-            <p className="description">Monochrome Black &amp; White reading mode with unified Inter typography.</p>
+            <p className="description">Warm archival paper &amp; dark slate reading modes with Inter typography.</p>
           </div>
           <button
             type="button"

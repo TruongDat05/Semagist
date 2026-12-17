@@ -1,12 +1,58 @@
-/* Shared soft monochrome response typography using the unified Inter font. */
+/* Shared Semagist Research Agent response typography using the unified Inter font. */
 .research-assistant-label {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
   margin-block: 10px 8px;
-  color: var(--reader-muted, var(--color-text-muted));
-  font: 600 11.5px/1.4 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
-  letter-spacing: 0.015em;
+  color: var(--reader-ink, var(--color-text-main));
+  font: 600 12px/1.35 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  letter-spacing: -0.01em;
+}
+.research-assistant-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--brand-cobalt, #1f4eb8) 9%, var(--color-bg-sub, #f2efe8));
+  border: 1px solid color-mix(in srgb, var(--brand-cobalt, #1f4eb8) 20%, var(--color-border, #dedad0));
+  flex-shrink: 0;
+}
+.research-assistant-avatar.is-pulsing {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-cobalt, #2457cc) 16%, transparent);
+}
+.research-assistant-name {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.agent-turn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.agent-turn-badge.is-live {
+  background: color-mix(in srgb, var(--brand-cobalt, #2457cc) 12%, transparent);
+  color: var(--brand-cobalt, #2457cc);
+}
+.agent-turn-badge.is-deep {
+  background: color-mix(in srgb, var(--brand-cobalt, #2457cc) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-cobalt, #2457cc) 24%, transparent);
+  color: var(--brand-cobalt, #2457cc);
+}
+.agent-turn-badge.is-grounded {
+  background: color-mix(in srgb, var(--brand-teal, #079a98) 12%, transparent);
+  color: var(--brand-teal, #079a98);
+}
+.agent-turn-badge.is-compare {
+  background: var(--color-bg-sub, #f7f7f8);
+  border: 1px solid var(--color-border, rgba(17, 17, 19, 0.09));
+  color: var(--color-text-muted, #5c5c63);
 }
 .research-assistant-dot {
   width: 7px;
@@ -46,7 +92,7 @@
 .pl-assistant-message :is(h1, h2, h3, h4, h5, h6) {
   font-family: inherit;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 1.04em;
   line-height: 1.5;
   letter-spacing: -0.015em;
   margin: 20px 0 8px;
@@ -122,14 +168,32 @@
   min-width: 0;
 }
 .answer-references .answer-references-summary {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--color-text-muted);
-  padding: 4px 0;
+  background: var(--color-bg-sub);
+  border-radius: 9999px;
+  padding: 2px 8px;
   cursor: pointer;
 }
 .answer-references .answer-references-summary:hover {
   color: var(--color-text-main);
+}
+.answer-references .answer-references-list {
+  margin-top: 6px;
+  gap: 2px;
+}
+.answer-references .answer-reference-item {
+  padding: 3px 5px;
+  border-top: 0;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+.answer-references .answer-reference-item:hover {
+  background: var(--color-bg-sub);
 }
 .answer-reference-title {
   color: var(--color-text-main);
@@ -137,26 +201,28 @@
 .answer-reference-badge.answer-reference-badge {
   background: var(--color-bg-sub);
   border: 1px solid var(--color-border);
-  border-radius: 9999px;
-  padding: 2px 7px;
-  font-family: inherit;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-variant-numeric: tabular-nums;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
-  color: var(--color-text-main);
+  color: var(--brand-cobalt-ink, var(--color-text-main));
 }
 .answer-reference-link.answer-reference-link {
   color: var(--color-text-muted);
 }
 .answer-provenance.answer-provenance {
-  display: block;
-  margin: 8px 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  font-size: 11px;
-  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  margin: 4px 0 8px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--brand-cobalt, #2457cc) 20%, var(--color-border));
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--brand-cobalt, #2457cc) 7%, var(--color-bg-sub));
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--brand-cobalt, #2457cc);
 }
 .answer-block-item,
 .pl-answer-block,
@@ -188,7 +254,7 @@
 .pl-chat-turn .pl-assistant-message .md-heading {
   font-family: inherit;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 1.04em;
   line-height: 1.5;
   margin: 20px 0 8px;
 }
@@ -202,3 +268,45 @@
 .qa-workspace .conversation-scroll-area {
   background: var(--color-bg);
 }
+
+/* Scale answer reading content without resizing the composer or application chrome. */
+.conversation-container .answer-content {
+  font-size: calc(var(--font-size-base, 14px) * var(--agent-text-scale, 1));
+}
+.conversation-container .answer-content .md-code-pre,
+.conversation-container .answer-content .md-table {
+  font-size: .9em;
+}
+.agent-text-controls {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  padding: 4px 16px;
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+  font: 500 11px/1.4 var(--font-sans, sans-serif);
+}
+.agent-text-controls > span { margin-inline-end: 5px; }
+.agent-text-controls button {
+  min-width: 30px;
+  min-height: 28px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.agent-text-controls button:hover:enabled {
+  background: var(--color-bg-sub);
+  color: var(--color-text-main);
+}
+.agent-text-controls button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+.agent-text-controls button:disabled { opacity: .4; cursor: default; }
+.agent-text-reset { font-variant-numeric: tabular-nums; }

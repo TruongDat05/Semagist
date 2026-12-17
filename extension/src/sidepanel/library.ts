@@ -23,62 +23,63 @@ export interface SavedNote {
   savedAt: string;
 }
 
-const STORAGE_KEY = 'semagist_saved_notes';
+// Historical semagist_saved_notes is unscoped. Never read or assign it at login.
+const memory = new Map<string, SavedNote[]>();
+function key(owner: string) {
+  if (!owner?.trim()) throw new Error('Missing note owner');
+  return `semagist_saved_notes:${owner}`;
+}
 
-// In-memory fallback storage for tests
-let _mockNotesStore: SavedNote[] = [];
+async function write(owner: string, notes: SavedNote[]) {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    await chrome.storage.local.set({ [key(owner)]: notes });
+  } else memory.set(key(owner), notes);
+}
+
+export async function getNotes(
+  owner: string,
+  arxivId?: string,
+): Promise<SavedNote[]> {
+  const storageKey = key(owner);
+  const notes: SavedNote[] =
+    (typeof chrome !== 'undefined' && chrome.storage?.local
+      ? (await chrome.storage.local.get(storageKey))[storageKey]
+      : memory.get(storageKey)) ?? [];
+  if (!Array.isArray(notes)) throw new Error('Invalid saved notes');
+  return notes.filter((n) => !arxivId || n.arxivId === arxivId);
+}
+
+async function edit(
+  owner: string,
+  change: (notes: SavedNote[]) => SavedNote[],
+) {
+  const update = async () => write(owner, change(await getNotes(owner)));
+  if (globalThis.navigator?.locks)
+    await navigator.locks.request(key(owner), update);
+  else await update();
+}
 
 export async function saveNote(
-  noteInput: Omit<SavedNote, 'id' | 'savedAt'>
+  owner: string,
+  noteInput: Omit<SavedNote, 'id' | 'savedAt'>,
 ): Promise<SavedNote> {
-  const note: SavedNote = {
+  const note = {
     ...noteInput,
-    id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: 'note_' + crypto.randomUUID(),
     savedAt: new Date().toISOString(),
   };
-
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    const data = await chrome.storage.local.get(STORAGE_KEY);
-    const notes: SavedNote[] = data[STORAGE_KEY] || [];
-    notes.push(note);
-    await chrome.storage.local.set({ [STORAGE_KEY]: notes });
-  } else {
-    _mockNotesStore.push(note);
-  }
-
+  await edit(owner, (notes) => [...notes, note]);
   return note;
 }
 
-export async function getNotes(arxivId?: string): Promise<SavedNote[]> {
-  let notes: SavedNote[] = [];
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    const data = await chrome.storage.local.get(STORAGE_KEY);
-    notes = data[STORAGE_KEY] || [];
-  } else {
-    notes = [..._mockNotesStore];
-  }
-
-  if (arxivId) {
-    return notes.filter((n) => n.arxivId === arxivId);
-  }
-  return notes;
-}
-
-export async function deleteNote(id: string): Promise<void> {
-  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-    const data = await chrome.storage.local.get(STORAGE_KEY);
-    const notes: SavedNote[] = data[STORAGE_KEY] || [];
-    const filtered = notes.filter((n) => n.id !== id);
-    await chrome.storage.local.set({ [STORAGE_KEY]: filtered });
-  } else {
-    _mockNotesStore = _mockNotesStore.filter((n) => n.id !== id);
-  }
+export async function deleteNote(owner: string, id: string): Promise<void> {
+  await edit(owner, (notes) => notes.filter((n) => n.id !== id));
 }
 
 export function exportNotesToMarkdown(
   notes: SavedNote[],
   paperTitle: string,
-  canonicalUrl: string
+  canonicalUrl: string,
 ): string {
   const lines: string[] = [];
   lines.push(`# Semagist Notes: ${paperTitle}`);
@@ -90,7 +91,9 @@ export function exportNotesToMarkdown(
   if (answers.length > 0) {
     lines.push('## Saved Explanations & Answers');
     for (const ans of answers) {
-      lines.push(`- **Answer** (Saved ${new Date(ans.savedAt).toLocaleString()}):`);
+      lines.push(
+        `- **Answer** (Saved ${new Date(ans.savedAt).toLocaleString()}):`,
+      );
       lines.push(`  > ${ans.text.replace(/\n/g, '\n  > ')}`);
       lines.push('');
     }
@@ -101,7 +104,9 @@ export function exportNotesToMarkdown(
     lines.push('## Saved Evidence Quotes');
     for (const q of quotes) {
       const sec = q.sectionPath ? ` [${q.sectionPath}]` : '';
-      lines.push(`- **Quote**${sec} (Saved ${new Date(q.savedAt).toLocaleString()}):`);
+      lines.push(
+        `- **Quote**${sec} (Saved ${new Date(q.savedAt).toLocaleString()}):`,
+      );
       lines.push(`  > "${q.text.replace(/\n/g, '\n  > ')}"`);
       lines.push('');
     }

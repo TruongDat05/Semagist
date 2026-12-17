@@ -124,3 +124,12 @@ it('shows live intermediate reasoning summary in ActivityProgress during deep re
   await act(async () => root.render(<ActivityProgress running liveReveal steps={steps} />));
   expect(element.querySelector('.research-live-insight')?.textContent).toContain('Retrieved 8 source passages');
 });
+
+it('renders math in the source preview while keeping plain text and invalid TeX', async () => {
+  const source = {passage_id:'p1', parent_passage_id:'p1', text:'See $x^2$ and $\\invalidcmd$.', rank:1, score:1, section_heading:'', section_path:'', locator:{}, contributing_chunks:[]};
+  await act(async () => root.render(<Answer answerBlocks={[{text:'Result [p1]', evidence_ids:['p1']}]} evidence={[source]} />));
+  await act(async () => element.querySelector<HTMLButtonElement>('.citation-link')!.focus());
+  const quote = document.querySelector('.citation-popover-quote')!;
+  expect(quote.querySelector('.katex')).toBeTruthy();
+  expect(quote.textContent).toContain('and $\\invalidcmd$.');
+});

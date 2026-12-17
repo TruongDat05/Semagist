@@ -1,6 +1,24 @@
+import katex from 'katex';
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import './Citation.css';
+
+function Quote({text}: {text: string}) {
+  const parts = text.split(/(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\(.+?\\\)|(?<!\\)\$(?!\s)[^$\n]+?\$)/g);
+  return <>{parts.map((part, index) => {
+    if (index % 2 === 0 || part.length > 4096) return part;
+    const displayMode = part.startsWith('$$') || part.startsWith('\\[');
+    const delimiter = displayMode || part.startsWith('\\') ? 2 : 1;
+    try {
+      const html = katex.renderToString(part.slice(delimiter, -delimiter), {
+        displayMode, trust: false, throwOnError: true, maxExpand: 300, maxSize: 10,
+      });
+      return <span key={index} dangerouslySetInnerHTML={{__html: html}} />;
+    } catch {
+      return part;
+    }
+  })}</>;
+}
 
 export interface CitationSource {
   passage_id: string;
@@ -21,6 +39,15 @@ export function Citation({id, label, source, paperTitle, active, onSelect}: {
   active?: boolean; onSelect?: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
+  const quoteId = useId();
+  const copyPassage = async () => {
+    try {
+      await navigator.clipboard.writeText(source?.text || '');
+      setCopyStatus('Copied');
+    } catch { setCopyStatus('Could not copy'); }
+  };
   const [style, setStyle] = useState<CSSProperties>({});
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLSpanElement>(null);
@@ -36,10 +63,27 @@ export function Citation({id, label, source, paperTitle, active, onSelect}: {
     const update = () => {
       const rect = trigger.current!.getBoundingClientRect();
       const height = popup.current!.offsetHeight;
-      const width = Math.min(300, window.innerWidth - 24);
+      const width = Math.min(276, window.innerWidth - 24);
       const tokens = getComputedStyle(trigger.current!);
+      // Respect sticky top chrome/headers so the popover never slides under or over the panel tabs.
+      let topSafe = 12;
+      const chatPane = trigger.current!.closest('.pl-chat-panel, .pl-reader-chat, aside');
+      if (chatPane) {
+        const headers = chatPane.querySelectorAll('.pl-panel-tabs, .pl-chat-header, .pl-reader-tabs, header');
+        headers.forEach(el => {
+          const r = el.getBoundingClientRect();
+          if (r.height > 0 && r.bottom > topSafe && r.bottom < window.innerHeight * 0.4) {
+            topSafe = Math.ceil(r.bottom) + 8;
+          }
+        });
+      }
+      const fitsAbove = rect.top - height - 16 >= topSafe;
+      const belowTop = Math.min(rect.bottom + 12, window.innerHeight - height - 12);
+      const top = fitsAbove
+        ? rect.top - height - 16
+        : Math.max(topSafe, belowTop);
       setStyle({width, left: Math.min(Math.max(12, rect.left - 12), window.innerWidth - width - 12),
-        top: Math.max(12, rect.top > height + 24 ? rect.top - height - 16 : Math.min(rect.bottom + 16, window.innerHeight - height - 12)),
+        top, maxHeight: Math.max(60, window.innerHeight - top - 12),
         '--cite-paper': tokens.getPropertyValue('--reader-paper') || tokens.getPropertyValue('--color-bg'),
         '--cite-ink': tokens.getPropertyValue('--reader-ink') || tokens.getPropertyValue('--color-text-main'),
         '--cite-muted': tokens.getPropertyValue('--reader-muted') || tokens.getPropertyValue('--color-text-muted'),
@@ -69,37 +113,39 @@ export function Citation({id, label, source, paperTitle, active, onSelect}: {
         if (!popup.current?.contains(event.relatedTarget)) hide();
       }} onClick={() => { setOpen(false); onSelect?.(id); }}>[{label}]</button>
     {open && source && createPortal(<span ref={popup} id={popupId} role="dialog" aria-label={`Source ${label}`}
-      className="citation-popover" style={style} onMouseEnter={show} onMouseLeave={hide}
+      className={`citation-popover${expanded ? " is-expanded" : ""}`} style={style} onMouseEnter={show} onMouseLeave={hide}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) hide(); }}>
       <span className="citation-popover-head">
         <span className="citation-popover-eyebrow">
-          Source {String(label).padStart(2, '0')} · {source.source_type === 'attachment' ? 'Image observations (machine-interpreted)' : external ? 'External source' : 'Current paper'}
+          <span className="citation-popover-num">[{label}]</span>
+          <span>{source.source_type === 'attachment' ? 'Image' : external ? 'External' : 'Paper'}</span>
         </span>
         {external && url ? (
-          <a className="citation-popover-head-link" href={url} target="_blank" rel="noopener noreferrer" aria-label="Open external source">↗</a>
+          <a className="citation-popover-action" href={url} target="_blank" rel="noopener noreferrer" aria-label="Open external source">
+            <span>Open</span>
+            <span aria-hidden="true">↗</span>
+          </a>
         ) : onSelect && source.source_type !== 'attachment' ? (
-          <button type="button" className="citation-popover-head-link" onClick={() => { setOpen(false); onSelect(id); }} aria-label="Jump to passage in paper">↗</button>
+          <button type="button" className="citation-popover-action" onClick={() => { setOpen(false); onSelect(id); }} aria-label="Jump to passage in paper">
+            <span>Jump</span>
+            <span aria-hidden="true">→</span>
+          </button>
         ) : null}
       </span>
       {(source.source_title || paperTitle) && <strong className="citation-popover-title">{source.source_title || paperTitle}</strong>}
       {(source.section_heading || source.section_path || source.locator?.page_number != null) && (
         <span className="citation-popover-location">
           {source.section_heading || source.section_path}
-          {source.locator?.page_number != null ? `${source.section_heading || source.section_path ? ' · ' : ''}Page ${source.locator.page_number}` : ''}
+          {source.locator?.page_number != null ? `${source.section_heading || source.section_path ? ' · ' : ''}p. ${source.locator.page_number}` : ''}
         </span>
       )}
-      <span className="citation-popover-quote">{source.text}</span>
-      {external && url ? (
-        <a className="citation-popover-jump" href={url} target="_blank" rel="noopener noreferrer">
-          <span>View source</span>
-          <span aria-hidden="true">↗</span>
-        </a>
-      ) : onSelect && source.source_type !== 'attachment' ? (
-        <button type="button" className="citation-popover-jump" onClick={() => { setOpen(false); onSelect(id); }}>
-          <span>View in paper</span>
-          <span aria-hidden="true">→</span>
-        </button>
-      ) : null}
+      <span id={quoteId} className="citation-popover-quote"><Quote text={source.text} /></span>
+      <span className="citation-popover-footer">
+        <button type="button" className="citation-popover-action" aria-expanded={expanded} aria-controls={quoteId}
+          onClick={() => setExpanded(value => !value)}>{expanded ? 'Collapse passage' : 'Expand passage'}</button>
+        <button type="button" className="citation-popover-action" onClick={copyPassage} aria-label="Copy source passage">Copy</button>
+        <span role="status" className="citation-copy-status">{copyStatus}</span>
+      </span>
     </span>, document.body)}
   </>;
 }

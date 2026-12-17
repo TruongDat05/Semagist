@@ -32,6 +32,13 @@ export function initOverlay(): void {
   document.documentElement.appendChild(host);
   const shadow = host.attachShadow({ mode: 'open' });
 
+  // Detect active arXiv context for titlebar badge without touching page DOM
+  const pathname = typeof window !== 'undefined' && window.location ? window.location.pathname || '' : '';
+  const arxivMatch = pathname.match(/^\/(html|abs)\/([^/?#]+)/i);
+  const activePaperMode = arxivMatch ? arxivMatch[1].toLowerCase() : '';
+  const activePaperId = arxivMatch ? decodeURIComponent(arxivMatch[2]).replace(/\/+$/, '') : '';
+  const headerBadgeText = activePaperId ? activePaperId.slice(0, 22) : 'arXiv';
+
   // Styles for FAB, floating modal, header, resizers, and iframe
   const style = document.createElement('style');
   style.textContent = `
@@ -39,68 +46,119 @@ export function initOverlay(): void {
       all: initial;
       --pl-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       --pl-font-display: var(--pl-font-sans);
-      --pl-font-mono: var(--pl-font-sans);
+      --pl-font-mono: 'Geist Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
       --pl-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
-      /* Soft White (Monochrome Black & White) defaults */
-      --pl-frame-bg: rgba(255, 255, 255, 0.96);
-      --pl-header-bg: rgba(255, 255, 255, 0.94);
-      --pl-frame-border: rgba(17, 17, 19, 0.10);
-      --pl-frame-specular: rgba(255, 255, 255, 0.96);
-      --pl-frame-shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.14), 0 6px 18px -6px rgba(0, 0, 0, 0.06), inset 0 1px 0 var(--pl-frame-specular);
-      --pl-divider: rgba(17, 17, 19, 0.08);
-      --pl-ink: #111113;
-      --pl-ink-muted: #5c5c63;
-      --pl-badge-bg: #f7f7f8;
-      --pl-badge-border: rgba(17, 17, 19, 0.09);
-      --pl-badge-text: #111113;
-      --pl-ctrl-hover: rgba(17, 17, 19, 0.06);
-      --pl-accent: #111113;
-      --pl-resizer: rgba(17, 17, 19, 0.28);
-      --pl-resizer-active: #111113;
-      --pl-transform-bg: #f7f7f8;
-      --pl-transform-border: rgba(17, 17, 19, 0.10);
+      /* Warm Archival Paper & Deep Charcoal Ink (Synced with Semagist Web) */
+      --pl-frame-bg: rgba(250, 248, 245, 0.97);
+      --pl-header-bg: rgba(242, 239, 232, 0.94);
+      --pl-frame-border: rgba(27, 28, 23, 0.13);
+      --pl-frame-specular: rgba(255, 253, 249, 0.95);
+      --pl-frame-shadow:
+        0 26px 64px -18px rgba(27, 28, 23, 0.22),
+        0 8px 22px -8px rgba(27, 28, 23, 0.10),
+        0 0 0 1px rgba(27, 28, 23, 0.04),
+        inset 0 1px 0 var(--pl-frame-specular);
+      --pl-divider: rgba(27, 28, 23, 0.09);
+      --pl-ink: #1b1c17;
+      --pl-ink-muted: #5e6256;
+      --pl-badge-bg: #fffdf9;
+      --pl-badge-border: rgba(27, 28, 23, 0.11);
+      --pl-badge-text: #474a3f;
+      --pl-ctrl-hover: rgba(27, 28, 23, 0.065);
+      --pl-accent: #1f4eb8;
+      --pl-accent-soft: rgba(31, 78, 184, 0.10);
+      --pl-accent-border: rgba(31, 78, 184, 0.28);
+      --pl-teal: #0a6866;
+      --pl-resizer: rgba(27, 28, 23, 0.26);
+      --pl-resizer-active: #1f4eb8;
+      --pl-transform-bg: #f2efe8;
+      --pl-transform-border: rgba(27, 28, 23, 0.12);
 
-      /* Soft FAB tokens (Monochrome Black & White pill) */
-      --pl-fab-bg: #111113;
-      --pl-fab-hover-bg: #1f1f23;
-      --pl-fab-text: #ffffff;
-      --pl-fab-border: rgba(255, 255, 255, 0.12);
-      --pl-fab-hover-ring: rgba(255, 255, 255, 0.22);
-      --pl-fab-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.28), 0 2px 8px -2px rgba(0, 0, 0, 0.14);
-      --pl-fab-dot: #ffffff;
-      --pl-fab-dot-ring: #111113;
+      /* Floating Launcher Pill (High-Contrast Ink Capsule) */
+      --pl-fab-bg: #1b1c17;
+      --pl-fab-hover-bg: #292b23;
+      --pl-fab-text: #faf8f5;
+      --pl-fab-border: rgba(250, 248, 245, 0.14);
+      --pl-fab-hover-ring: rgba(31, 78, 184, 0.32);
+      --pl-fab-shadow:
+        0 14px 32px -8px rgba(27, 28, 23, 0.36),
+        0 3px 10px -2px rgba(27, 28, 23, 0.18),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --pl-fab-dot: #57dbc7;
+      --pl-fab-dot-ring: #1b1c17;
+      --pl-fab-kbd-bg: rgba(250, 248, 245, 0.10);
+      --pl-fab-kbd-border: rgba(250, 248, 245, 0.16);
+      --pl-fab-kbd-text: rgba(250, 248, 245, 0.78);
+      --sg-fab-t0: #82b1ff;
+      --sg-fab-t1: #5c91f5;
+      --sg-fab-t2: #356cd9;
+      --sg-fab-b0: #57dbc7;
+      --sg-fab-b1: #2ac9b3;
+      --sg-fab-b2: #0a8d8b;
+      --sg-hdr-t0: #1f4eb8;
+      --sg-hdr-t1: #1b46a8;
+      --sg-hdr-t2: #173c91;
+      --sg-hdr-b0: #165ea8;
+      --sg-hdr-b1: #0e7898;
+      --sg-hdr-b2: #0a6866;
+      --sg-brand-ink: #1b1c17;
 
       font-family: var(--pl-font-sans);
     }
 
     :host([data-theme='dark']) {
-      --pl-frame-bg: rgba(11, 11, 13, 0.96);
-      --pl-header-bg: rgba(15, 15, 18, 0.94);
-      --pl-frame-border: rgba(255, 255, 255, 0.11);
-      --pl-frame-specular: rgba(255, 255, 255, 0.05);
-      --pl-frame-shadow: 0 28px 68px -12px rgba(0, 0, 0, 0.72), 0 8px 24px -6px rgba(0, 0, 0, 0.48), inset 0 1px 0 var(--pl-frame-specular);
-      --pl-divider: rgba(255, 255, 255, 0.08);
-      --pl-ink: #f5f5f7;
-      --pl-ink-muted: #a1a1aa;
-      --pl-badge-bg: #16161a;
-      --pl-badge-border: rgba(255, 255, 255, 0.10);
-      --pl-badge-text: #f5f5f7;
-      --pl-ctrl-hover: rgba(255, 255, 255, 0.08);
-      --pl-accent: #f5f5f7;
-      --pl-resizer: rgba(255, 255, 255, 0.28);
-      --pl-resizer-active: #f5f5f7;
-      --pl-transform-bg: #141417;
-      --pl-transform-border: rgba(255, 255, 255, 0.10);
+      --pl-frame-bg: rgba(15, 20, 28, 0.97);
+      --pl-header-bg: rgba(20, 26, 36, 0.95);
+      --pl-frame-border: rgba(240, 242, 238, 0.12);
+      --pl-frame-specular: rgba(240, 242, 238, 0.06);
+      --pl-frame-shadow:
+        0 30px 72px -14px rgba(0, 0, 0, 0.76),
+        0 10px 26px -6px rgba(0, 0, 0, 0.52),
+        0 0 0 1px rgba(240, 242, 238, 0.05),
+        inset 0 1px 0 var(--pl-frame-specular);
+      --pl-divider: rgba(240, 242, 238, 0.09);
+      --pl-ink: #f0f2ee;
+      --pl-ink-muted: #969e98;
+      --pl-badge-bg: #161c26;
+      --pl-badge-border: rgba(240, 242, 238, 0.11);
+      --pl-badge-text: #c3c9c2;
+      --pl-ctrl-hover: rgba(240, 242, 238, 0.09);
+      --pl-accent: #82b1ff;
+      --pl-accent-soft: rgba(130, 177, 255, 0.14);
+      --pl-accent-border: rgba(130, 177, 255, 0.32);
+      --pl-teal: #57dbc7;
+      --pl-resizer: rgba(240, 242, 238, 0.28);
+      --pl-resizer-active: #82b1ff;
+      --pl-transform-bg: #141a24;
+      --pl-transform-border: rgba(240, 242, 238, 0.11);
 
-      --pl-fab-bg: #f5f5f7;
+      --pl-fab-bg: #faf8f5;
       --pl-fab-hover-bg: #ffffff;
-      --pl-fab-text: #0b0b0d;
-      --pl-fab-border: rgba(11, 11, 13, 0.12);
-      --pl-fab-hover-ring: rgba(11, 11, 13, 0.18);
-      --pl-fab-shadow: 0 14px 32px -8px rgba(0, 0, 0, 0.56), 0 2px 8px -2px rgba(0, 0, 0, 0.36);
-      --pl-fab-dot: #0b0b0d;
-      --pl-fab-dot-ring: #f5f5f7;
+      --pl-fab-text: #1b1c17;
+      --pl-fab-border: rgba(27, 28, 23, 0.14);
+      --pl-fab-hover-ring: rgba(130, 177, 255, 0.34);
+      --pl-fab-shadow:
+        0 16px 36px -8px rgba(0, 0, 0, 0.62),
+        0 3px 10px -2px rgba(0, 0, 0, 0.38);
+      --pl-fab-dot: #0a6866;
+      --pl-fab-dot-ring: #faf8f5;
+      --pl-fab-kbd-bg: rgba(27, 28, 23, 0.07);
+      --pl-fab-kbd-border: rgba(27, 28, 23, 0.12);
+      --pl-fab-kbd-text: #474a3f;
+      --sg-fab-t0: #1f4eb8;
+      --sg-fab-t1: #1b46a8;
+      --sg-fab-t2: #173c91;
+      --sg-fab-b0: #165ea8;
+      --sg-fab-b1: #0e7898;
+      --sg-fab-b2: #0a6866;
+      --sg-hdr-t0: #82b1ff;
+      --sg-hdr-t1: #5c91f5;
+      --sg-hdr-t2: #356cd9;
+      --sg-hdr-b0: #57dbc7;
+      --sg-hdr-b1: #2ac9b3;
+      --sg-hdr-b2: #0a8d8b;
+      --sg-brand-ink: #f0f2ee;
     }
 
     *, *::before, *::after { box-sizing: border-box; }
@@ -181,6 +239,20 @@ export function initOverlay(): void {
       letter-spacing: -0.015em;
     }
 
+    .fab-kbd {
+      padding: 1.5px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--pl-fab-kbd-border);
+      background: var(--pl-fab-kbd-bg);
+      color: var(--pl-fab-kbd-text);
+      font-family: var(--pl-font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
     /* Floating Modal Window */
     .semagist-modal {
       position: fixed;
@@ -188,24 +260,24 @@ export function initOverlay(): void {
       bottom: 24px;
       width: 456px;
       height: 700px;
-      max-width: calc(100vw - 32px);
-      max-height: calc(100vh - 32px);
+      max-width: calc(100vw - 24px);
+      max-height: calc(100vh - 24px);
       min-width: min(320px, calc(100vw - 24px));
       min-height: min(380px, calc(100vh - 24px));
       z-index: 2147483646;
       background: var(--pl-frame-bg);
       border: 1px solid var(--pl-frame-border);
-      border-radius: 20px;
+      border-radius: 18px;
       box-shadow: var(--pl-frame-shadow);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
       display: flex;
       flex-direction: column;
       overflow: hidden;
       opacity: 0;
       transform: scale(0.97) translateY(8px);
       pointer-events: none;
-      transition: opacity 0.22s var(--pl-ease-spring), transform 0.22s var(--pl-ease-spring), border-color 0.2s ease;
+      transition: opacity 0.22s var(--pl-ease-spring), transform 0.22s var(--pl-ease-spring), border-color 0.2s ease, border-radius 0.2s ease;
     }
 
     .semagist-modal.visible {
@@ -214,16 +286,22 @@ export function initOverlay(): void {
       pointer-events: auto;
     }
 
+    .semagist-modal.docked-right {
+      width: min(444px, calc(100vw - 24px)) !important;
+      height: calc(100vh - 24px) !important;
+      border-radius: 16px;
+    }
+
     .semagist-modal.maximized {
       width: min(920px, calc(100vw - 32px)) !important;
       height: min(860px, calc(100vh - 32px)) !important;
-      border-radius: 22px;
+      border-radius: 20px;
     }
 
     /* Slim Unified Window Chrome */
     .modal-header {
-      height: 38px;
-      min-height: 38px;
+      height: 40px;
+      min-height: 40px;
       background: var(--pl-header-bg);
       border-bottom: 1px solid var(--pl-divider);
       display: flex;
@@ -253,29 +331,49 @@ export function initOverlay(): void {
 
     .header-title {
       font-family: var(--pl-font-sans);
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--pl-ink);
-      letter-spacing: -0.015em;
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--sg-brand-ink);
+      letter-spacing: -0.028em;
       white-space: nowrap;
     }
 
     .header-badge {
-      font-family: var(--pl-font-sans);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--pl-font-mono);
       font-size: 10.5px;
       font-weight: 500;
+      font-variant-numeric: tabular-nums;
       background: var(--pl-badge-bg);
-      color: var(--pl-ink-muted);
+      color: var(--pl-badge-text);
       border: 1px solid var(--pl-badge-border);
-      padding: 1px 7px;
+      padding: 1.5px 8px;
       border-radius: 9999px;
       white-space: nowrap;
+      max-width: 140px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-badge-dot {
+      width: 5.5px;
+      height: 5.5px;
+      border-radius: 9999px;
+      background: var(--pl-teal);
+      flex-shrink: 0;
+    }
+
+    .header-badge-dot.is-abstract {
+      background: var(--pl-ink-muted);
     }
 
     .header-actions {
       display: flex;
       align-items: center;
       gap: 2px;
+      flex-shrink: 0;
     }
 
     .header-btn {
@@ -286,10 +384,10 @@ export function initOverlay(): void {
       justify-content: center;
       background: transparent;
       border: 1px solid transparent;
-      border-radius: 9999px;
+      border-radius: 8px;
       color: var(--pl-ink-muted);
       cursor: pointer;
-      transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
       padding: 0;
     }
 
@@ -307,15 +405,20 @@ export function initOverlay(): void {
       outline-offset: 1px;
     }
 
-    .header-btn.btn-transform[aria-pressed='true'] {
-      background: var(--pl-ctrl-hover);
-      color: var(--pl-ink);
-      border-color: var(--pl-frame-border);
+    .header-btn[aria-pressed='true'] {
+      background: var(--pl-accent-soft);
+      color: var(--pl-accent);
+      border-color: var(--pl-accent-border);
     }
 
     .header-btn.btn-close:hover {
-      background: var(--pl-ctrl-hover);
-      color: var(--pl-ink);
+      background: rgba(180, 35, 24, 0.10);
+      color: #b42318;
+    }
+
+    :host([data-theme='dark']) .header-btn.btn-close:hover {
+      background: rgba(255, 133, 125, 0.14);
+      color: #ff857d;
     }
 
     /* Iframe Container */
@@ -323,7 +426,7 @@ export function initOverlay(): void {
       flex: 1;
       position: relative;
       width: 100%;
-      height: calc(100% - 38px);
+      height: calc(100% - 40px);
       overflow: hidden;
       background: transparent;
     }
@@ -524,17 +627,30 @@ export function initOverlay(): void {
   const fab = document.createElement('button');
   fab.className = 'semagist-fab';
   fab.setAttribute('type', 'button');
-  fab.setAttribute('title', 'Open Semagist (Click to expand)');
+  fab.setAttribute('title', 'Open Semagist Research Assistant (Alt+S)');
   fab.setAttribute('aria-label', 'Open Semagist Research Assistant');
   fab.innerHTML = `
     <div class="fab-icon-glow">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M18 9V7l-5-5H5a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-1M13 2v4a1 1 0 0 0 1 1h4M7 8h4M7 19h5" />
-        <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M7 11h13l3 3-3 3H7a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Zm1.3 2.2a.8.8 0 0 0 0 1.6h6.4a.8.8 0 0 0 0-1.6H8.3Zm8.92-1.26a.75.75 0 0 0 0 1.06l1 1-1 1a.75.75 0 0 0 1.06 1.06l1.53-1.53a.75.75 0 0 0 0-1.06l-1.53-1.53a.75.75 0 0 0-1.06 0Z" />
+      <svg width="16" height="16" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="sg-fab-top" gradientUnits="userSpaceOnUse" x1="53" y1="10" x2="8" y2="44">
+            <stop offset="0%" style="stop-color:var(--sg-fab-t0)" />
+            <stop offset="55%" style="stop-color:var(--sg-fab-t1)" />
+            <stop offset="100%" style="stop-color:var(--sg-fab-t2)" />
+          </linearGradient>
+          <linearGradient id="sg-fab-bot" gradientUnits="userSpaceOnUse" x1="56" y1="20" x2="12" y2="56">
+            <stop offset="0%" style="stop-color:var(--sg-fab-b0)" />
+            <stop offset="52%" style="stop-color:var(--sg-fab-b1)" />
+            <stop offset="100%" style="stop-color:var(--sg-fab-b2)" />
+          </linearGradient>
+        </defs>
+        <path fill="url(#sg-fab-top)" d="M 37.5 4.1 Q 39.6 2.8 41.3 3.7 L 52.6 10.1 Q 53.4 10.6 52.2 11.2 L 14.4 31.1 Q 13.6 31.6 14.2 32.0 L 25.0 39.0 Q 25.9 39.6 25.2 40.2 L 17.8 45.7 Q 17.1 46.2 16.2 45.6 L 10.2 41.5 C 3.5 33.5 3.0 25.9 12.5 19.4 Z" />
+        <path fill="url(#sg-fab-bot)" d="M 26.5 59.9 Q 24.4 61.2 22.7 60.3 L 11.4 53.9 Q 10.6 53.4 11.8 52.8 L 49.6 32.9 Q 50.4 32.4 49.8 32.0 L 39.0 25.0 Q 38.1 24.4 38.8 23.8 L 46.2 18.3 Q 46.9 17.8 47.8 18.4 L 53.8 22.5 C 60.5 30.5 61.0 38.1 51.5 44.6 Z" />
       </svg>
       <span class="fab-dot"></span>
     </div>
     <span class="fab-label">Semagist</span>
+    <kbd class="fab-kbd" aria-hidden="true">Alt+S</kbd>
   `;
   shadow.appendChild(fab);
 
@@ -543,27 +659,43 @@ export function initOverlay(): void {
   modal.className = 'semagist-modal';
   modal.innerHTML = `
     <!-- Header with Drag Handle & Window Controls -->
-    <div class="modal-header">
+    <div class="modal-header" title="Drag to move · Double-click to expand">
       <div class="header-brand-group">
-        <svg class="header-brand-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M18 9V7l-5-5H5a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-1M13 2v4a1 1 0 0 0 1 1h4M7 8h4M7 19h5" />
-          <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M7 11h13l3 3-3 3H7a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Zm1.3 2.2a.8.8 0 0 0 0 1.6h6.4a.8.8 0 0 0 0-1.6H8.3Zm8.92-1.26a.75.75 0 0 0 0 1.06l1 1-1 1a.75.75 0 0 0 1.06 1.06l1.53-1.53a.75.75 0 0 0 0-1.06l-1.53-1.53a.75.75 0 0 0-1.06 0Z" />
+        <svg class="header-brand-icon" width="17" height="17" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="sg-hdr-top" gradientUnits="userSpaceOnUse" x1="53" y1="10" x2="8" y2="44">
+              <stop offset="0%" style="stop-color:var(--sg-hdr-t0)" />
+              <stop offset="55%" style="stop-color:var(--sg-hdr-t1)" />
+              <stop offset="100%" style="stop-color:var(--sg-hdr-t2)" />
+            </linearGradient>
+            <linearGradient id="sg-hdr-bot" gradientUnits="userSpaceOnUse" x1="56" y1="20" x2="12" y2="56">
+              <stop offset="0%" style="stop-color:var(--sg-hdr-b0)" />
+              <stop offset="52%" style="stop-color:var(--sg-hdr-b1)" />
+              <stop offset="100%" style="stop-color:var(--sg-hdr-b2)" />
+            </linearGradient>
+          </defs>
+          <path fill="url(#sg-hdr-top)" d="M 37.5 4.1 Q 39.6 2.8 41.3 3.7 L 52.6 10.1 Q 53.4 10.6 52.2 11.2 L 14.4 31.1 Q 13.6 31.6 14.2 32.0 L 25.0 39.0 Q 25.9 39.6 25.2 40.2 L 17.8 45.7 Q 17.1 46.2 16.2 45.6 L 10.2 41.5 C 3.5 33.5 3.0 25.9 12.5 19.4 Z" />
+          <path fill="url(#sg-hdr-bot)" d="M 26.5 59.9 Q 24.4 61.2 22.7 60.3 L 11.4 53.9 Q 10.6 53.4 11.8 52.8 L 49.6 32.9 Q 50.4 32.4 49.8 32.0 L 39.0 25.0 Q 38.1 24.4 38.8 23.8 L 46.2 18.3 Q 46.9 17.8 47.8 18.4 L 53.8 22.5 C 60.5 30.5 61.0 38.1 51.5 44.6 Z" />
         </svg>
         <span class="header-title">Semagist</span>
-        <span class="header-badge">arXiv</span>
+        <span class="header-badge" title="${activePaperId ? `arXiv ${activePaperId}` : 'arXiv paper'}"><span class="header-badge-dot ${activePaperMode === 'abs' ? 'is-abstract' : ''}" aria-hidden="true"></span><span class="header-badge-text"></span></span>
       </div>
       <div class="header-actions">
         <!-- Minimize -->
-        <button type="button" class="header-btn btn-minimize" title="Minimize to floating button (_)" aria-label="Minimize">
+        <button type="button" class="header-btn btn-minimize" title="Minimize to floating button (Alt+S)" aria-label="Minimize">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        </button>
+        <!-- Dock Right Side Rail -->
+        <button type="button" class="header-btn btn-dock" title="Dock to right side rail" aria-label="Dock to right side rail" aria-pressed="false">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"></rect><line x1="15" y1="3" x2="15" y2="21"></line></svg>
         </button>
         <button type="button" class="header-btn btn-transform" title="Free transform" aria-label="Free transform" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5M7 7h10v10H7z"/></svg></button>
         <!-- Maximize / Expand -->
-        <button type="button" class="header-btn btn-maximize" title="Expand / Restore window (▢)" aria-label="Expand or Restore">
+        <button type="button" class="header-btn btn-maximize" title="Expand / Restore window" aria-label="Expand or Restore" aria-pressed="false">
           <svg class="icon-max" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5" ry="2.5"></rect></svg>
         </button>
         <!-- Close -->
-        <button type="button" class="header-btn btn-close" title="Close (✕)" aria-label="Close">
+        <button type="button" class="header-btn btn-close" title="Close" aria-label="Close">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -590,7 +722,10 @@ export function initOverlay(): void {
 
   // Element references
   const header = modal.querySelector('.modal-header') as HTMLElement;
+  const headerBadgeTextEl = modal.querySelector('.header-badge-text') as HTMLElement | null;
+  if (headerBadgeTextEl) headerBadgeTextEl.textContent = headerBadgeText;
   const btnMinimize = modal.querySelector('.btn-minimize') as HTMLButtonElement;
+  const btnDock = modal.querySelector('.btn-dock') as HTMLButtonElement;
   const btnMaximize = modal.querySelector('.btn-maximize') as HTMLButtonElement;
   const btnClose = modal.querySelector('.btn-close') as HTMLButtonElement;
   const dragShield = modal.querySelector('.drag-shield') as HTMLElement;
@@ -611,34 +746,94 @@ export function initOverlay(): void {
   window.addEventListener('semagist-reveal-source', closeModal);
   btnClose.addEventListener('click', closeModal);
 
-  // Maximize / Restore Toggle
+  // Keyboard shortcut: Alt+S toggles the floating companion on arXiv pages
+  window.addEventListener('keydown', (event) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key.toLowerCase() !== 's') return;
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      return;
+    }
+    event.preventDefault();
+    if (modal.classList.contains('visible')) closeModal();
+    else openModal();
+  });
+
+  // Dock Right Side Rail & Maximize / Restore Toggle
   let isMaximized = false;
-  let prevRect = { width: '460px', height: '700px', left: '', top: '', right: '24px', bottom: '24px' };
+  let isDockedRight = false;
+  let prevRect = { width: '456px', height: '700px', left: '', top: '', right: '24px', bottom: '24px' };
+  const capturePrevRect = () => {
+    prevRect = {
+      width: modal.style.width || '456px',
+      height: modal.style.height || '700px',
+      left: modal.style.left,
+      top: modal.style.top,
+      right: modal.style.right || '24px',
+      bottom: modal.style.bottom || '24px',
+    };
+  };
   const positionMaximized = () => Object.assign(modal.style, {
     left: `${Math.max(16, (innerWidth - Math.min(920, innerWidth - 32)) / 2)}px`,
     top: `${Math.max(16, (innerHeight - Math.min(860, innerHeight - 32)) / 2)}px`,
     right: 'auto',
     bottom: 'auto',
   });
+  const positionDockedRight = () => Object.assign(modal.style, {
+    left: 'auto',
+    top: '12px',
+    right: '12px',
+    bottom: '12px',
+  });
 
-  btnMaximize.addEventListener('click', () => {
+  const setDockedRight = (next: boolean) => {
+    if (next === isDockedRight) return;
     setTransform(false);
+    if (next) {
+      if (isMaximized) {
+        isMaximized = false;
+        modal.classList.remove('maximized');
+        btnMaximize.setAttribute('aria-pressed', 'false');
+      } else {
+        capturePrevRect();
+      }
+      isDockedRight = true;
+      modal.classList.add('docked-right');
+      btnDock.setAttribute('aria-pressed', 'true');
+      positionDockedRight();
+    } else {
+      isDockedRight = false;
+      modal.classList.remove('docked-right');
+      btnDock.setAttribute('aria-pressed', 'false');
+      Object.assign(modal.style, prevRect);
+    }
+  };
+
+  btnDock.addEventListener('click', () => setDockedRight(!isDockedRight));
+
+  const toggleMaximize = () => {
+    setTransform(false);
+    if (isDockedRight) {
+      isDockedRight = false;
+      modal.classList.remove('docked-right');
+      btnDock.setAttribute('aria-pressed', 'false');
+    } else if (!isMaximized) {
+      capturePrevRect();
+    }
     isMaximized = !isMaximized;
+    btnMaximize.setAttribute('aria-pressed', String(isMaximized));
     if (isMaximized) {
-      prevRect = {
-        width: modal.style.width || '460px',
-        height: modal.style.height || '700px',
-        left: modal.style.left,
-        top: modal.style.top,
-        right: modal.style.right || '24px',
-        bottom: modal.style.bottom || '24px',
-      };
       modal.classList.add('maximized');
       positionMaximized();
     } else {
       modal.classList.remove('maximized');
       Object.assign(modal.style, prevRect);
     }
+  };
+
+  btnMaximize.addEventListener('click', toggleMaximize);
+  header.addEventListener('dblclick', (event) => {
+    if (!(event.target as HTMLElement).closest('.header-btn')) toggleMaximize();
   });
 
   // One geometry path for dragging, eight resize handles, buttons and keyboard.
@@ -676,7 +871,8 @@ export function initOverlay(): void {
   const transformButton = modal.querySelector<HTMLButtonElement>('.btn-transform')!;
   const transformBar = modal.querySelector<HTMLElement>('.transform-bar')!;
   const setTransform = (active: boolean) => {
-    if (active && isMaximized) btnMaximize.click();
+    if (active && isMaximized) toggleMaximize();
+    if (active && isDockedRight) setDockedRight(false);
     modal.classList.toggle('transform-active', active);
     transformBar.hidden = !active;
     transformButton.setAttribute('aria-pressed', String(active));
@@ -718,6 +914,7 @@ export function initOverlay(): void {
   }
   const begin = (event: PointerEvent, direction: string, target: HTMLElement) => {
     if (event.button !== 0 || isMaximized) return;
+    if (isDockedRight) setDockedRight(false);
     operation = { rect: readRect(), x: event.clientX, y: event.clientY, direction, target };
     target.setPointerCapture?.(event.pointerId);
     dragShield.classList.add('active');
@@ -765,6 +962,7 @@ export function initOverlay(): void {
   window.addEventListener('resize', () => {
     if (modal.classList.contains('visible')) {
       if (isMaximized) positionMaximized();
+      else if (isDockedRight) positionDockedRight();
       else apply(readRect());
     }
   });

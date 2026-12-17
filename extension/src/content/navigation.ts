@@ -106,7 +106,10 @@ export async function jumpToParagraph(
   if (!doc.getElementById('semagist-source-highlight-style')) {
     const style = doc.createElement('style');
     style.id = 'semagist-source-highlight-style';
-    style.textContent = '.semagist-highlight{background:#fef3c7!important;color:#0f172a!important;outline:2px solid #d97706!important;outline-offset:5px;scroll-margin-top:80px;border-radius:3px;}';
+    style.textContent =
+      '.semagist-highlight{background:rgba(254,243,199,0.92)!important;color:#1b1c17!important;outline:2px solid #b45309!important;outline-offset:6px;scroll-margin-top:88px;border-radius:6px;box-shadow:0 6px 20px -6px rgba(180,83,9,0.24);animation:semagist-highlight-settle 650ms cubic-bezier(0.22,1,0.36,1) both;}' +
+      '@keyframes semagist-highlight-settle{0%{box-shadow:0 0 0 8px rgba(180,83,9,0.28),0 6px 20px -6px rgba(180,83,9,0.24);}100%{box-shadow:0 6px 20px -6px rgba(180,83,9,0.24);}}' +
+      '@media(prefers-reduced-motion:reduce){.semagist-highlight{animation:none;}}';
     doc.head.appendChild(style);
   }
 

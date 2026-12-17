@@ -33,6 +33,7 @@ interface HeaderProps {
   onNewConversation: () => void;
   isBusy: boolean;
   isAnalyzing?: boolean;
+  activeStep?: string | null;
   displayName?: string;
   account?: AccountProfile | null;
   credits?: CreditSummary | null;
@@ -52,6 +53,7 @@ export const Header: React.FC<HeaderProps> = ({
   onNewConversation,
   isBusy,
   isAnalyzing,
+  activeStep,
   displayName,
   account,
   credits,
@@ -129,7 +131,7 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="header-main-row">
         <div className="header-brand">
           <span className="header-logo-wrap" aria-hidden="true">
-            <IconLogo size={17} className="brand-logo" />
+            <IconLogo size={20} className="brand-logo" />
           </span>
           <div className="brand-text">
             <div className="brand-title-line">
@@ -405,21 +407,30 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Subtle Paper Indexing Status */}
+      {/* Live Agent Presence & Indexing Status */}
       {paperStatus?.paper_id || context?.pageType === PageType.HTML ? (
-        <div className="header-sub-row">
+        <div className={`header-sub-row ${isBusy ? 'is-agent-working' : ''}`}>
           <div className="status-indicator-pill" role="status">
             <span
-              className={`status-dot ${isLexicalReady ? 'status-ready' : 'status-indexing'}`}
+              className={`status-dot ${
+                isBusy
+                  ? 'status-working'
+                  : isLexicalReady
+                    ? 'status-ready'
+                    : 'status-indexing'
+              }`}
               aria-hidden="true"
             />
             <span className="status-text">
-              {isLexicalReady
-                ? 'Lexical Ready'
-                : isAnalyzing
-                  ? 'Indexing paper...'
-                  : 'Indexing'}
-              {isSemanticReady ? ' • Dense Ready' : ''}
+              {isBusy
+                ? activeStep || 'Researching paper…'
+                : isLexicalReady
+                  ? isSemanticReady
+                    ? 'Agent ready · Dense Ready'
+                    : 'Agent ready · Lexical Ready'
+                  : isAnalyzing
+                    ? 'Indexing paper…'
+                    : 'Preparing paper…'}
             </span>
           </div>
           {credits && (

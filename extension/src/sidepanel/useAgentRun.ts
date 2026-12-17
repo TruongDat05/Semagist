@@ -46,7 +46,7 @@ export interface ChatMessage {
   followUps?: string[];
   evidence?: EvidenceItem[];
   answeringMetadata?: GroundingSummary | null;
-  researchOptions?: {deep_research?:boolean};
+  researchOptions?: { deep_research?: boolean; comparison_paper_ids?: string[] };
   servingModel?: string | null;
   fallbackReason?: string | null;
   limitations?: string | null;
@@ -87,11 +87,11 @@ export interface UseAgentRunReturn {
     question: string,
     attachments?: ComposerAttachment[],
     overridePaperId?: string,
-    options?: { deepResearch?: boolean }
+    options?: { deepResearch?: boolean; comparisonPaperIds?: string[]; editMessageIndex?: number }
   ) => Promise<void>;
   cancelRun: () => Promise<void>;
   resetConversation: () => void;
-  retryLastTurn: (options?: {deepResearch?: boolean}) => Promise<void>;
+  retryLastTurn: (options?: { deepResearch?: boolean; comparisonPaperIds?: string[] }) => Promise<void>;
   restoreConversation: (conversation: SavedConversation) => void;
   submitMessageFeedback: (messageId: string, clickedVote: 'like' | 'dislike') => Promise<void>;
 }
@@ -143,6 +143,7 @@ export function useAgentRun({
   const currentPaperRef = useRef<string | null>(paperId);
   const activeQuestionRef = useRef<string>('');
   const activeDeepResearchRef = useRef<boolean>(false);
+  const activeComparisonIdsRef = useRef<string[]>([]);
   const activeImagesRef = useRef<ComposerAttachment[]>([]);
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
@@ -277,29 +278,39 @@ export function useAgentRun({
   }, [conversationKey]);
 
   // Persist completed / updated conversation to chrome.storage.local
+  const lastSavedMsgCountRef = useRef(0);
   useEffect(() => {
     if (!conversationKey || activeKeyRef.current !== conversationKey || loadedConversationKey !== conversationKey) return;
     if (messages.length > 0 && typeof chrome !== 'undefined' && chrome.storage?.local) {
       const storageKey = `semagist_chat_${conversationKey}`;
-      chrome.storage.local
-        .set({
-          [storageKey]: {
-            messages,
-            history,
-            answerBlocks,
-            evidence,
-            servingModel,
-            fallbackReason,
-            limitations,
-            updatedAt: Date.now(),
-            budget,
-          },
-        })
-        .catch(() => {});
+      const writeNow = () => {
+        lastSavedMsgCountRef.current = messages.length;
+        chrome.storage.local
+          .set({
+            [storageKey]: {
+              messages,
+              history,
+              answerBlocks,
+              evidence,
+              servingModel,
+              fallbackReason,
+              limitations,
+              updatedAt: Date.now(),
+              budget,
+            },
+          })
+          .catch(() => {});
+      };
+      if (polling && messages.length === lastSavedMsgCountRef.current) {
+        const timer = setTimeout(writeNow, 600);
+        return () => clearTimeout(timer);
+      }
+      writeNow();
     }
   }, [
     conversationKey,
     loadedConversationKey,
+    polling,
     budget,
     messages,
     history,
@@ -485,15 +496,27 @@ export function useAgentRun({
       questionText: string,
       attachments?: ComposerAttachment[],
       overridePaperId?: string,
-      options?: { deepResearch?: boolean }
+      options?: { deepResearch?: boolean; comparisonPaperIds?: string[]; editMessageIndex?: number }
     ) => {
       const targetPaperId = overridePaperId || paperId;
       if (budget.chat_exhausted) return;
       ++chatGeneration.current;
       setLoadedConversationKey(conversationKey);
       if (!targetPaperId || (!questionText.trim() && (!attachments || attachments.length === 0))) return;
+      if (overridePaperId && currentPaperRef.current === null) {
+        currentPaperRef.current = overridePaperId;
+      }
       const epoch = ++generation.current;
       const useDeepResearch = Boolean(options?.deepResearch);
+      const comparisonIds = (options?.comparisonPaperIds || [])
+        .filter((id) => id && id !== targetPaperId)
+        .slice(0, 3);
+      const editIdx =
+        typeof options?.editMessageIndex === 'number' &&
+        options.editMessageIndex >= 0 &&
+        options.editMessageIndex < messagesRef.current.length
+          ? options.editMessageIndex
+          : null;
 
       if (pollTimerRef.current) {
         clearTimeout(pollTimerRef.current);
@@ -507,6 +530,7 @@ export function useAgentRun({
       const trimmedQuestion = questionText.trim() || 'Analyze the attached image(s) in the context of this paper.';
       activeQuestionRef.current = trimmedQuestion;
       activeDeepResearchRef.current = useDeepResearch;
+      activeComparisonIdsRef.current = comparisonIds;
       activeImagesRef.current = attachments || [];
       setAnswerBlocks([]);
       setEvidence([]);
@@ -518,28 +542,54 @@ export function useAgentRun({
       setActiveStep('Starting research…');
       setPolling(true);
 
+      const baseMessages = editIdx !== null ? messagesRef.current.slice(0, editIdx) : messagesRef.current;
+      const effectiveHistory: HistoryTurn[] =
+        editIdx !== null
+          ? baseMessages
+              .map((m) => ({
+                role: m.role,
+                content:
+                  m.role === 'assistant'
+                    ? (m.answerBlocks || []).map((b) => b.text).join('\n\n') || m.content
+                    : m.content,
+              }))
+              .filter((turn) => turn.content.trim())
+              .slice(-MAX_HISTORY_TURNS)
+          : history.slice(-MAX_HISTORY_TURNS);
+
+      if (editIdx !== null) {
+        setHistory(effectiveHistory);
+      }
+
       // Append user message with attachments and new in-flight assistant message
       const userMsgId = `u_${Date.now()}`;
       const asstMsgId = `a_${Date.now()}`;
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: userMsgId,
-          role: 'user',
-          content: trimmedQuestion,
-          attachments: attachments && attachments.length > 0 ? attachments : undefined,
-          timestamp: Date.now(),
-        },
-        {
-          id: asstMsgId,
-          role: 'assistant',
-          content: '',
-          timestamp: Date.now(),
-          status: 'queued',
-          isStreaming: true,
-          isLiveDeepResearch: useDeepResearch,
-        },
-      ]);
+      setMessages((prev) => {
+        const prefix = editIdx !== null ? prev.slice(0, editIdx) : prev;
+        return [
+          ...prefix,
+          {
+            id: userMsgId,
+            role: 'user',
+            content: trimmedQuestion,
+            attachments: attachments && attachments.length > 0 ? attachments : undefined,
+            timestamp: Date.now(),
+          },
+          {
+            id: asstMsgId,
+            role: 'assistant',
+            content: '',
+            timestamp: Date.now(),
+            status: 'queued',
+            isStreaming: true,
+            isLiveDeepResearch: useDeepResearch,
+            researchOptions: {
+              deep_research: useDeepResearch,
+              ...(comparisonIds.length ? { comparison_paper_ids: comparisonIds } : {}),
+            },
+          },
+        ];
+      });
 
       const requestId = `req_agent_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const abortCtrl = new AbortController();
@@ -552,9 +602,10 @@ export function useAgentRun({
           question: trimmedQuestion,
           ...(attachments?.length ? {images:attachments.filter(i=>i.dataUrl).map(i=>({name:i.name,data_url:i.dataUrl!}))} : {}),
           chat_id: chatIdRef.current || undefined,
-          history: history.slice(-MAX_HISTORY_TURNS).map((turn) => ({ ...turn, content: turn.content.slice(0, 4096) })),
+          history: effectiveHistory.map((turn) => ({ ...turn, content: turn.content.slice(0, 4096) })),
           ...(useDeepResearch ? { deep_research: true } : {}),
-        });
+          ...(comparisonIds.length ? { comparison_paper_ids: comparisonIds } : {}),
+        }, abortCtrl.signal, () => setActiveStep('Queued · Waiting for another question to finish…'));
 
         if (!isMountedRef.current || generation.current !== epoch) {
           client.cancelAgentRun(res.run_id).catch(() => {});
@@ -834,6 +885,7 @@ export function useAgentRun({
     activeQuestionRef.current = '';
     activeImagesRef.current = [];
     activeDeepResearchRef.current = false;
+    activeComparisonIdsRef.current = [];
 
     if (typeof chrome !== 'undefined') {
       if (chrome.storage?.session) {
@@ -846,10 +898,11 @@ export function useAgentRun({
   }, [conversationKey]);
   resetConversationRef.current = resetConversation;
 
-  const retryLastTurn = useCallback(async (options?: {deepResearch?: boolean}) => {
+  const retryLastTurn = useCallback(async (options?: { deepResearch?: boolean; comparisonPaperIds?: string[] }) => {
     if (activeQuestionRef.current) {
       const q = activeQuestionRef.current;
       const deep = options?.deepResearch ?? activeDeepResearchRef.current;
+      const compareIds = options?.comparisonPaperIds ?? activeComparisonIdsRef.current;
       setMessages((prev) => {
         // Drop trailing failed assistant message and the user question so it re-adds cleanly
         if (prev.length >= 2 && prev[prev.length - 1].role === 'assistant' && prev[prev.length - 2].role === 'user') {
@@ -857,7 +910,7 @@ export function useAgentRun({
         }
         return prev;
       });
-      await startRun(q, activeImagesRef.current, undefined, { deepResearch: deep });
+      await startRun(q, activeImagesRef.current, undefined, { deepResearch: deep, comparisonPaperIds: compareIds });
     }
   }, [startRun]);
 
@@ -881,6 +934,7 @@ export function useAgentRun({
     activeQuestionRef.current = saved.messages.filter(message=>message.role==='user').at(-1)?.content || '';
     activeImagesRef.current = saved.messages.filter(message=>message.role==='user').at(-1)?.attachments || [];
     activeDeepResearchRef.current = Boolean(last?.researchOptions?.deep_research ?? last?.answeringMetadata?.deep_research);
+    activeComparisonIdsRef.current = last?.researchOptions?.comparison_paper_ids || [];
     if(saved.active_run_id){setRunId(saved.active_run_id);setPolling(true);void pollRun(saved.active_run_id);}
   }, [resetConversation,acceptBudget,pollRun]);
 
