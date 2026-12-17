@@ -42,13 +42,22 @@
 ## Architecture
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/architecture-dark.png">
-  <img src="docs/media/architecture.png" width="100%" alt="The web reader and Chrome extension share a FastAPI backend. The agent retrieves permitted evidence, calls model adapters and checks citations against source passages.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/system-architecture-dark.svg">
+  <img src="docs/media/system-architecture.svg" width="100%" alt="Semagist system architecture: the web workspace and Chrome extension call a shared FastAPI service. The research agent uses indexed evidence, SQLite and bounded caches, configured model providers, and permitted academic sources.">
 </picture>
 
-Both clients use the same research agent. When you ask about a table, the agent can retrieve the relevant rows alongside the surrounding text. It checks citation targets against those passages so you can inspect the evidence yourself.
+The web workspace and Chrome side panel share one FastAPI backend. Paper ingestion preserves source identifiers; retrieval combines configured lexical, dense, rank-fusion and reranking stages. The agent works within the user's paper access and source scope.
 
-[Architecture guide](docs/architecture.md) · [Research agent](backend/app/agent/) · [Retrieval](backend/app/retrieval/) · [Access rules](backend/app/policy/)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/research-flow-dark.svg">
+  <img src="docs/media/research-flow.svg" width="100%" alt="Research execution: admit a request, plan its scope, retrieve evidence, then branch into Normal streaming with citation checks or Deep drafting with a claim audit. Conditional recovery precedes finalization and persistence.">
+</picture>
+
+**Normal** streams a draft, binds citations to admitted evidence, and can retrieve and revise once when the result is partial. **Deep Research** drafts a synthesis, audits claims, and can edit or retrieve and revise before binding citations. Citation binding checks source references; a revised Deep answer is not automatically claim-audited again.
+
+Both paths save answer blocks, evidence and verification metadata. SSE carries live progress; reconnecting clients recover saved run state rather than replaying draft tokens. Requests can also end with clarification, refusal, a partial answer or a technical failure.
+
+[Architecture guide](docs/architecture.md) · [Diagram sources and code map](docs/media/diagrams.md) · [Research agent](backend/app/agent/) · [Retrieval](backend/app/retrieval/)
 
 ## Benchmark results
 

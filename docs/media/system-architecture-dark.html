@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>system-architecture-dark</title><style>*{box-sizing:border-box}body{margin:0;background:#0f141c;color:#eef2f8;font-family:Inter,Arial,sans-serif}main{max-width:960px;width:100%;min-width:0;margin:auto}h1{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}.diagram-container{width:100%;overflow-x:auto}svg{display:block;width:100%;min-width:960px}text{fill:#eef2f8;font-family:Inter,Arial,sans-serif;font-size:16px}.heading{font-family:'Playfair Display',Georgia,serif;font-size:30px;font-weight:400}.name{font-size:18px;font-weight:600}.body{font-size:14px;fill:#bcc6d6}.tech{font-family:'Geist Mono',ui-monospace,monospace;font-size:11px;fill:#a5b0c1}.tag{font-family:'Geist Mono',ui-monospace,monospace;font-size:10px;letter-spacing:1.2px;fill:#a5b0c1}.label{font-family:'Geist Mono',ui-monospace,monospace;font-size:10px;letter-spacing:.5px;fill:#bcc6d6}@media print{.diagram-container{overflow-x:visible}svg{min-width:0}}</style></head><body><main><h1>system architecture dark</h1><div class="diagram-container"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 680" role="img" aria-labelledby="system-architecture-dark-title system-architecture-dark-desc"><title id="system-architecture-dark-title">Semagist system architecture</title><desc id="system-architecture-dark-desc">The web workspace and Chrome extension call one FastAPI service whose research agent uses indexed evidence, configured model providers and permission-checked academic sources.</desc>
+<defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0 0 L8 3 L0 6Z" fill="#bcc6d6"/></marker>
+<marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0 0 L8 3 L0 6Z" fill="#93baff"/></marker>
+<marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0 0 L8 3 L0 6Z" fill="#93baff"/></marker>
+</defs>
+<rect width="960" height="680" fill="#0f141c"/>
+<text x="40" y="36" class="tag" text-anchor="start">SEMAGIST / 01</text>
+<text x="40" y="76" class="heading" text-anchor="start">System architecture</text>
+<text x="920" y="72" class="tag" text-anchor="end">CURRENT CODE STRUCTURE</text>
+<path d="M280 148 H344" fill="none" stroke="#93baff" stroke-width="1.5" marker-end="url(#arrow-link)"/>
+<path d="M280 252 H344" fill="none" stroke="#93baff" stroke-width="1.5" marker-end="url(#arrow-link)"/>
+<path d="M596 200 H660" fill="none" stroke="#bcc6d6" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M344 276 H320 Q312 276 312 284 V356 Q312 364 304 364 H168 Q160 364 160 372 V396" fill="none" stroke="#bcc6d6" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M400 292 V396" fill="none" stroke="#bcc6d6" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M696 292 V340 Q696 348 688 348 H528 Q520 348 520 356 V396" fill="none" stroke="#bcc6d6" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M800 292 V396" fill="none" stroke="#93baff" stroke-width="1.5" marker-end="url(#arrow-link)"/>
+<path d="M344 480 H280" fill="none" stroke="#bcc6d6" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M596 432 H660" fill="none" stroke="#93baff" stroke-width="1.5" marker-end="url(#arrow-link)"/>
+<path d="M596 532 H660" fill="none" stroke="#93baff" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+<rect x="286.0" y="124" width="52" height="14" rx="0" fill="#0f141c"/>
+<text x="312" y="134" class="label" text-anchor="middle">HTTPS</text>
+<rect x="286.0" y="228" width="52" height="14" rx="0" fill="#0f141c"/>
+<text x="312" y="238" class="label" text-anchor="middle">HTTPS</text>
+<rect x="408.0" y="322" width="64" height="14" rx="0" fill="#0f141c"/>
+<text x="440" y="332" class="label" text-anchor="middle">INGEST</text>
+<rect x="542.0" y="326" width="76" height="14" rx="0" fill="#0f141c"/>
+<text x="580" y="336" class="label" text-anchor="middle">RETRIEVE</text>
+<rect x="812.0" y="338" width="96" height="14" rx="0" fill="#0f141c"/>
+<text x="860" y="348" class="label" text-anchor="middle">CHAT / VISION</text>
+<rect x="40" y="108" width="240" height="80" rx="6" fill="#151c27" stroke="#3d4b62" stroke-width="1.2"/>
+<text x="60" y="132" class="tag" text-anchor="start">CLIENT / WEB</text>
+<text x="60" y="160" class="name" text-anchor="start">Research workspace</text>
+<text x="60" y="174" class="body" text-anchor="start">Search · reader · notebooks</text>
+<rect x="40" y="212" width="240" height="80" rx="6" fill="#151c27" stroke="#3d4b62" stroke-width="1.2"/>
+<text x="60" y="236" class="tag" text-anchor="start">CLIENT / CHROME</text>
+<text x="60" y="264" class="name" text-anchor="start">arXiv side panel</text>
+<text x="60" y="278" class="body" text-anchor="start">Page context · selections</text>
+<rect x="344" y="108" width="252" height="184" rx="6" fill="#151c27" stroke="#3d4b62" stroke-width="1.2"/>
+<text x="364" y="132" class="tag" text-anchor="start">API / SHARED BACKEND</text>
+<text x="364" y="160" class="name" text-anchor="start">FastAPI service</text>
+<text x="364" y="184" class="body" text-anchor="start">Identity &amp; access rules</text>
+<text x="364" y="206" class="body" text-anchor="start">Paper / catalog / user APIs</text>
+<text x="364" y="228" class="body" text-anchor="start">Run admission &amp; SSE</text>
+<text x="364" y="272" class="tech" text-anchor="start">backend/app/main.py</text>
+<rect x="660" y="108" width="260" height="184" rx="6" fill="#1a2940" stroke="#93baff" stroke-width="1.2"/>
+<text x="680" y="132" class="tag" text-anchor="start">EXECUTION / ASYNC TASKS</text>
+<text x="680" y="160" class="name" text-anchor="start">Research agent</text>
+<text x="680" y="184" class="body" text-anchor="start">Scope &amp; source planning</text>
+<text x="680" y="206" class="body" text-anchor="start">Normal / Deep answering</text>
+<text x="680" y="228" class="body" text-anchor="start">Citation checks &amp; recovery</text>
+<text x="680" y="272" class="tech" text-anchor="start">agent/runs.py</text>
+<rect x="40" y="396" width="240" height="168" rx="6" fill="#161d28" stroke="#3d4b62" stroke-width="1.2"/>
+<text x="60" y="420" class="tag" text-anchor="start">STATE / SQLITE + RAM</text>
+<text x="60" y="448" class="name" text-anchor="start">Persistence &amp; cache</text>
+<text x="60" y="472" class="body" text-anchor="start">Papers · chunks · vectors</text>
+<text x="60" y="494" class="body" text-anchor="start">Runs · notes · annotations</text>
+<text x="60" y="516" class="body" text-anchor="start">Bounded derived caches</text>
+<rect x="344" y="396" width="252" height="168" rx="6" fill="#151c27" stroke="#3d4b62" stroke-width="1.2"/>
+<text x="364" y="420" class="tag" text-anchor="start">EVIDENCE / SHARED CODE</text>
+<text x="364" y="448" class="name" text-anchor="start">Ingestion &amp; retrieval</text>
+<text x="364" y="472" class="body" text-anchor="start">Chunking &amp; source IDs</text>
+<text x="364" y="494" class="body" text-anchor="start">BM25 · dense · rank fusion</text>
+<text x="364" y="516" class="body" text-anchor="start">Configured reranking</text>
+<rect x="660" y="396" width="260" height="80" rx="6" fill="#161d28" stroke="#3d4b62" stroke-width="1.2"/>
+<text x="680" y="420" class="tag" text-anchor="start">EXTERNAL / CONFIGURED</text>
+<text x="680" y="448" class="name" text-anchor="start">Model providers</text>
+<text x="680" y="462" class="body" text-anchor="start">Chat · vision · embed · rerank</text>
+<rect x="660" y="500" width="260" height="64" rx="6" fill="#161d28" stroke="#3d4b62" stroke-width="1.2"/>
+<text x="680" y="524" class="tag" text-anchor="start">EXTERNAL / WHEN PERMITTED</text>
+<text x="680" y="552" class="name" text-anchor="start">arXiv &amp; OpenAlex</text>
+<path d="M40 600 H920" stroke="#3d4b62"/>
+<path d="M40 628 H72" fill="none" stroke="#bcc6d6" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="84" y="633" class="body" text-anchor="start">Internal call</text>
+<path d="M292 628 H324" fill="none" stroke="#93baff" stroke-width="1.5" marker-end="url(#arrow-link)"/>
+<text x="336" y="633" class="body" text-anchor="start">Provider / client call</text>
+<path d="M608 628 H640" fill="none" stroke="#93baff" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+<text x="652" y="633" class="body" text-anchor="start">Conditional source access</text>
+<text x="40" y="660" class="tech" text-anchor="start">Logical components; retrieval strategy and external access depend on configuration.</text>
+</svg></div></main></body></html>

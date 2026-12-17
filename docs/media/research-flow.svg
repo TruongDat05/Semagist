@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 800" role="img" aria-labelledby="research-flow-title research-flow-desc" id="research-flow-root"><title id="research-flow-title">Semagist research execution</title><desc id="research-flow-desc">A research request is admitted, scoped and supplied with evidence before following the Normal streaming or Deep claim-audit path, then saving its result and verification metadata.</desc>
+<defs>
+      <style>#research-flow-root { color: #1b1917; font-family: Inter,Arial,sans-serif; }
+      #research-flow-root .diagram-container { width:100%;overflow-x:auto }
+      #research-flow-root text { fill:#1b1917;font-family:Inter,Arial,sans-serif;font-size:16px }
+      #research-flow-root .heading { font-family:'Playfair Display',Georgia,serif;font-size:30px;font-weight:400 }
+      #research-flow-root .name { font-size:18px;font-weight:600 }
+      #research-flow-root .body { font-size:14px;fill:#4a453f }
+      #research-flow-root .tech { font-family:'Geist Mono',ui-monospace,monospace;font-size:11px;fill:#625b53 }
+      #research-flow-root .tag { font-family:'Geist Mono',ui-monospace,monospace;font-size:10px;letter-spacing:1.2px;fill:#625b53 }
+      #research-flow-root .label { font-family:'Geist Mono',ui-monospace,monospace;font-size:10px;letter-spacing:.5px;fill:#4a453f }
+      @media print {
+#research-flow-root .diagram-container { overflow-x:visible }
+}</style>
+<marker id="research-flow-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0 0 L8 3 L0 6Z" fill="#4a453f"/></marker>
+<marker id="research-flow-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0 0 L8 3 L0 6Z" fill="#1d4ed8"/></marker>
+<marker id="research-flow-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0 0 L8 3 L0 6Z" fill="#1d4ed8"/></marker>
+</defs>
+<rect width="960" height="800" fill="#faf8f5"/>
+<text x="40" y="36" class="tag" text-anchor="start">SEMAGIST / 02</text>
+<text x="40" y="76" class="heading" text-anchor="start">Research execution</text>
+<text x="920" y="72" class="tag" text-anchor="end">NORMAL &amp; DEEP RESEARCH</text>
+<path d="M280 164 H360" fill="none" stroke="#4a453f" stroke-width="1.5" marker-end="url(#research-flow-arrow)"/>
+<path d="M600 164 H680" fill="none" stroke="#4a453f" stroke-width="1.5" marker-end="url(#research-flow-arrow)"/>
+<path d="M680 180 H648 Q640 180 640 188 V248 Q640 256 632 256 H248 Q240 256 240 264 V316" fill="none" stroke="#4a453f" stroke-width="1.5" marker-end="url(#research-flow-arrow)"/>
+<path d="M800 212 V316" fill="none" stroke="#4a453f" stroke-width="1.5" marker-end="url(#research-flow-arrow)"/>
+<rect x="250.0" y="272" width="76" height="14" rx="0" fill="#faf8f5"/>
+<text x="288" y="282" class="label" text-anchor="middle">NORMAL</text>
+<rect x="810.0" y="272" width="52" height="14" rx="0" fill="#faf8f5"/>
+<text x="836" y="282" class="label" text-anchor="middle">DEEP</text>
+<path d="M240 576 V644" fill="none" stroke="#4a453f" stroke-width="1.5" marker-end="url(#research-flow-arrow)"/>
+<path d="M720 576 V600 Q720 608 712 608 H368 Q360 608 360 616 V644" fill="none" stroke="#4a453f" stroke-width="1.5" marker-end="url(#research-flow-arrow)"/>
+<path d="M440 688 H520" fill="none" stroke="#4a453f" stroke-width="1.5" marker-end="url(#research-flow-arrow)"/>
+<rect x="40" y="112" width="240" height="100" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.2"/>
+<text x="60" y="136" class="tag" text-anchor="start">01 / REQUEST</text>
+<text x="60" y="164" class="name" text-anchor="start">Admit the run</text>
+<text x="60" y="188" class="body" text-anchor="start">Owner · paper · quota</text>
+<rect x="360" y="112" width="240" height="100" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.2"/>
+<text x="380" y="136" class="tag" text-anchor="start">02 / PLAN</text>
+<text x="380" y="164" class="name" text-anchor="start">Set scope &amp; workflow</text>
+<text x="380" y="188" class="body" text-anchor="start">Rules → decider / planner</text>
+<rect x="680" y="112" width="240" height="100" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.2"/>
+<text x="700" y="136" class="tag" text-anchor="start">03 / EVIDENCE</text>
+<text x="700" y="164" class="name" text-anchor="start">Retrieve &amp; pack</text>
+<text x="700" y="188" class="body" text-anchor="start">Local + permitted sources</text>
+<rect x="40" y="316" width="400" height="260" rx="6" fill="#edf2fc" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="60" y="340" class="tag" text-anchor="start">04A / NORMAL</text>
+<text x="60" y="368" class="name" text-anchor="start">Stream, then check</text>
+<text x="60" y="398" class="tech" text-anchor="start">01</text>
+<text x="96" y="398" class="body" text-anchor="start">Stream Markdown draft</text>
+<text x="60" y="434" class="tech" text-anchor="start">02</text>
+<text x="96" y="434" class="body" text-anchor="start">Bind citation IDs &amp; source links</text>
+<path d="M60 458 H420" stroke="#cfc7ba"/>
+<text x="60" y="486" class="tag" text-anchor="start">IF PARTIAL · WITH TIME &amp; EVIDENCE</text>
+<text x="60" y="514" class="body" text-anchor="start">Retrieve more → revise → bind again</text>
+<text x="60" y="548" class="tech" text-anchor="start">At most one recovery round</text>
+<rect x="520" y="316" width="400" height="260" rx="6" fill="#edf2fc" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="540" y="340" class="tag" text-anchor="start">04B / DEEP RESEARCH</text>
+<text x="540" y="368" class="name" text-anchor="start">Draft, audit, then check</text>
+<text x="540" y="398" class="tech" text-anchor="start">01</text>
+<text x="576" y="398" class="body" text-anchor="start">Draft synthesis; no draft token stream</text>
+<text x="540" y="434" class="tech" text-anchor="start">02</text>
+<text x="576" y="434" class="body" text-anchor="start">Audit claims against admitted evidence</text>
+<path d="M540 458 H900" stroke="#cfc7ba"/>
+<text x="540" y="486" class="tag" text-anchor="start">IF NEEDED · WITHIN THE RUN BUDGET</text>
+<text x="540" y="514" class="body" text-anchor="start">Local edit or one retrieval + revision</text>
+<text x="540" y="548" class="tech" text-anchor="start">03</text>
+<text x="576" y="548" class="body" text-anchor="start">Bind citation IDs &amp; source links</text>
+<rect x="40" y="644" width="400" height="88" rx="6" fill="#fffdf9" stroke="#cfc7ba" stroke-width="1.2"/>
+<text x="60" y="668" class="tag" text-anchor="start">05 / FINALIZE</text>
+<text x="60" y="696" class="name" text-anchor="start">Answer blocks &amp; outcome</text>
+<text x="60" y="720" class="body" text-anchor="start">Answered · partial · abstained / evidence only</text>
+<rect x="520" y="644" width="400" height="88" rx="6" fill="#f3efe8" stroke="#cfc7ba" stroke-width="1.2"/>
+<text x="540" y="668" class="tag" text-anchor="start">06 / PERSIST</text>
+<text x="540" y="696" class="name" text-anchor="start">Save the canonical run</text>
+<text x="540" y="720" class="body" text-anchor="start">Blocks · evidence · outcome · verification trace</text>
+<text x="40" y="238" class="tech" text-anchor="start">REUSE REQUEST ID FOR SAFE RETRIES</text>
+<text x="380" y="204" class="tech" text-anchor="start">May refuse or clarify</text>
+<text x="700" y="204" class="tech" text-anchor="start">Deep: full paper if eligible</text>
+<path d="M40 752 H920" stroke="#cfc7ba"/>
+<text x="40" y="776" class="tech" text-anchor="start">LIVE: SSE progress + Normal draft deltas. RECONNECT: saved run state; draft deltas are not replayed.</text>
+</svg>
